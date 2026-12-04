@@ -110,6 +110,7 @@ t("0.6.1 公共工事の見積内訳書の5項目: 労務費と法定福利費�
   const m = part.estimate.notices.find((x) => x.code === "I_PUBLIC_FIVE_ITEMS");
   assert.ok(m.message_ja.includes("無い項目: 安全衛生経費・建退共掛金"), m.message_ja);
   assert.ok(m.message_ja.includes("福島県") && m.message_ja.includes("計上不可"));
+  assert.ok(m.message_ja.includes("和歌山県") && m.message_ja.includes("「0」") && m.message_ja.includes("証紙"));   // 0.6.2: 書き方は出す先しだい・建退共は計上しない場合あり
   assert.ok(!/違反|安い|高い/.test(m.message_ja));                                // 判断はしない
   const all = G.fromMemo({ site: "s", date: "2026-11-25", memo: "[材料] クロス 1㎡ @600\n[労務] 片付け 1式 @9000\n[法定福利] 法定福利 1式 @1000\n[安全] 安全帯 1式 @2000\n[建退共] 掛金 1式 @500" }, ISSUER, { buyer: "b" });
   assert.equal(all.estimate.notices.length, 0);                                   // 5項目そろえば出さない
