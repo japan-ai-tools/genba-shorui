@@ -92,6 +92,7 @@ body.p-paper #paper-print{display:block;position:relative;overflow:hidden;color:
 <label>住所 <input id="set-address" placeholder="例: 岡山県○○市○○町1-2-3"></label>
 <label>電話 <input id="set-phone" inputmode="tel" placeholder="例: 090-0000-0000"></label>
 <label>振込先(請求書に入ります) <textarea id="set-bank" style="min-height:3em" placeholder="例: ○○銀行 ○○支店 普通 1234567 タナカ タロウ"></textarea></label>
+<label title="請求書の日付から暦で数えます。土日祝の扱いは相手との約束で決めてください">お支払いの条件(請求書に「お支払期限」が入ります) <select id="set-terms"><option value="">入れない</option><option value="eom:1">月末締め翌月末払い</option><option value="eom:2">月末締め翌々月末払い</option><option value="eom:0">当月末払い</option><option value="nm:5">月末締め翌月5日払い</option><option value="nm:10">月末締め翌月10日払い</option><option value="nm:15">月末締め翌月15日払い</option><option value="nm:20">月末締め翌月20日払い</option><option value="nm:25">月末締め翌月25日払い</option><option value="days:7">請求日から7日以内</option><option value="days:10">請求日から10日以内</option><option value="days:14">請求日から14日以内</option><option value="days:30">請求日から30日以内</option><option value="days:45">請求日から45日以内</option><option value="days:60">請求日から60日以内</option></select></label>
 <label>書類の下に入れる一言 <textarea id="set-footer" style="min-height:3em" placeholder="例: いつもありがとうございます。お支払いは月末締め翌月末払いでお願いします。"></textarea></label>
 <div class="imgpick"><span>ロゴ</span><img id="set-logo-view" alt="ロゴ" hidden><label class="filebtn">画像を選ぶ<input id="set-logo" class="vh" type="file" accept="image/*"></label><button class="sub" id="set-logo-clear" type="button">消す</button></div>
 <div class="imgpick"><span>印影</span><img id="set-seal-view" alt="印影" hidden><label class="filebtn">画像を選ぶ<input id="set-seal" class="vh" type="file" accept="image/*"></label><button class="sub" id="set-seal-clear" type="button">消す</button></div>
@@ -113,7 +114,7 @@ body.p-paper #paper-print{display:block;position:relative;overflow:hidden;color:
 <div id="tpl-info" class="small">まだひな形を選んでいません。</div>
 <p><button id="tpl-fill" type="button">ひな形に入れて保存(.xlsx)</button></p>
 <div id="tpl-msg"></div>
-<p class="small">使える差し込み: 書類名・現場名・日付・天気・お客様・自分の名前・登録番号・住所・電話・振込先・備考・合計(税抜)・10%対象・消費税10%・8%対象・消費税8%・税込合計・既入金(着手金など受け取り済み)・請求金額(税込。請求書では受け取り済みを引いた今回のご請求額)・軽減の注記・作業した人・作業の記録・有効期限/品目の行: No・品名・数量・単位・単価・金額・税率・区分。金額は数のセルとして入るので、ひな形の表示形式(¥・桁区切り)がそのまま使えます。</p>
+<p class="small">使える差し込み: 書類名・現場名・日付・天気・お客様・自分の名前・登録番号・住所・電話・振込先・備考・合計(税抜)・10%対象・消費税10%・8%対象・消費税8%・税込合計・既入金(着手金など受け取り済み)・請求金額(税込。請求書では受け取り済みを引いた今回のご請求額)・軽減の注記・作業した人・作業の記録・有効期限・支払期限(例: 2027年1月31日。自社の設定のお支払いの条件から)・支払条件(例: 月末締め翌月末払い)/品目の行: No・品名・数量・単位・単価・金額・税率・区分。金額は数のセルとして入るので、ひな形の表示形式(¥・桁区切り)がそのまま使えます。</p>
 </details>
 
 <details class="panel noprint" id="paper-box">
@@ -246,6 +247,7 @@ body.p-paper #paper-print{display:block;position:relative;overflow:hidden;color:
       h.push("<table><tr><td>合計(税込)</td><td class='n'>" + yen(iv.grand_total) + "</td></tr>" + iv.paid.map(function (p) { return "<tr><td>" + esc(p.description) + "(受け取り済み)</td><td class='n'>-" + yen(p.amount) + "</td></tr>"; }).join("") + "</table>");
       h.push("<p><b>今回のご請求金額 " + yen(iv.balance_due) + "</b></p><p class='small'>※は軽減税率対象。消費税は品目の税率ごとの合計で計算しています。</p>");
     } else h.push("<p><b>ご請求金額(税込) " + yen(iv.grand_total) + "</b></p><p class='small'>※は軽減税率対象</p>");
+    if (iv.due_date) h.push("<p><b>お支払期限: " + esc(G.dateJa(iv.due_date)) + "</b>(" + esc(iv.pay_terms_label) + ")</p>");
     if (settings.bank) h.push("<p>お振込先: " + esc(settings.bank) + "</p>");
     h.push(docFoot());
     if (iv.payment_notes && iv.payment_notes.length) h.push("<div class='box noprint warn'><b>受け取り済みのお金</b><ul>" + iv.payment_notes.map(function (m) { return "<li>" + esc(m) + "</li>"; }).join("") + "</ul></div>");
@@ -259,7 +261,7 @@ body.p-paper #paper-print{display:block;position:relative;overflow:hidden;color:
     $("msg").innerHTML = "";
     try {
       var out = G.fromMemo({site: $("site").value, date: $("date").value, weather: $("weather").value, memo: $("memo").value, workers: workers(), photos: photos.map(function (p) { return p.name; })},
-        {name: $("issuer").value, registration_number: $("regno").value}, {buyer: $("buyer").value, rounding: $("rounding").value, five_items: $("five_items").value});
+        {name: $("issuer").value, registration_number: $("regno").value}, {buyer: $("buyer").value, rounding: $("rounding").value, five_items: $("five_items").value, pay_terms: settings.pay_terms});
       lastOut = out;
       render(out);
       return true;
@@ -394,7 +396,7 @@ body.p-paper #paper-print{display:block;position:relative;overflow:hidden;color:
     document.body.appendChild(a); a.click();
     setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 1500);
   }
-  var SF = {address: "set-address", phone: "set-phone", bank: "set-bank", footer: "set-footer", accent: "set-accent"};
+  var SF = {address: "set-address", phone: "set-phone", bank: "set-bank", pay_terms: "set-terms", footer: "set-footer", accent: "set-accent"};
   function showSettings() {
     Object.keys(SF).forEach(function (k) { $(SF[k]).value = settings[k]; });
     [["logo", "set-logo-view"], ["seal", "set-seal-view"]].forEach(function (p) { var v = $(p[1]); v.hidden = !settings[p[0]]; if (settings[p[0]]) v.src = settings[p[0]]; else v.removeAttribute && v.removeAttribute("src"); });
@@ -407,7 +409,11 @@ body.p-paper #paper-print{display:block;position:relative;overflow:hidden;color:
     var ok = writeStore(SKEY, JSON.stringify(settings));
     if (!ok && !quiet) $("set-msg").innerHTML = box("warn", "この端末では設定を保存できませんでした(画像が大きすぎるか、保存が止められています)。いま開いている間は使えます。「設定を書き出す」でファイルに残せます。");
     else if (!quiet) $("set-msg").innerHTML = "";
-    if (lastOut) render(lastOut);
+    if (lastOut) {   // 0.11.0 お支払いの条件を変えたら、作った請求書のお支払期限も付け直す
+      var iv = lastOut.invoice; iv.pay_terms = G.parseTerms(settings.pay_terms) ? settings.pay_terms : "";
+      iv.pay_terms_label = G.termsLabel(iv.pay_terms); iv.due_date = G.dueDate(iv.invoice.date, iv.pay_terms);
+      render(lastOut);
+    }
     return ok;
   }
   function loadSettings() {
@@ -518,7 +524,7 @@ body.p-paper #paper-print{display:block;position:relative;overflow:hidden;color:
   function showTemplate() {
     if (!tpl) { $("tpl-info").innerHTML = "まだひな形を選んでいません。"; return; }
     var known = {}, sc = tpl.scan, h = [];
-    X.FIELD_KEYS.concat(X.ITEM_KEYS).forEach(function (k) { known[k] = true; });
+    X.FIELD_KEYS.concat(X.ITEM_KEYS, G.PAPER_FIELD_KEYS).forEach(function (k) { known[k] = true; });
     h.push("<p>選んでいるひな形: <b>" + esc(tpl.name) + "</b>(シート " + sc.sheets.length + ")</p>");
     if (!sc.names.length) h.push(box("warn", "差し込み({{現場名}} など)が見つかりませんでした。値を入れたいセルに {{現場名}} のように書いて保存し直してください。"));
     else h.push("<div class='chips'>見つかった差し込み: " + sc.names.map(function (n) { return "<span" + (known[n] ? "" : " class='miss'") + ">{{" + esc(n) + "}}" + (known[n] ? "" : "(このアプリは知らない名前)") + "</span>"; }).join("") + "</div>");
