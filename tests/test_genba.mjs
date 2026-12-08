@@ -359,7 +359,7 @@ t("0.6.0 自社の設定: 書き出しの形と読み込み", () => {
   assert.deepEqual(Object.keys(o), ["app", "type", "format", "version", "exported_at", "settings", "paper"]);
   assert.equal(o.app, "genba-shorui"); assert.equal(o.type, "settings"); assert.equal(o.format, 1); assert.equal(o.version, G.VERSION);
   assert.equal(o.exported_at, "2026-11-23T00:00:00.000Z");
-  assert.deepEqual(Object.keys(o.settings).sort(), ["accent", "address", "bank", "columns", "footer", "logo", "name", "phone", "regno", "seal"]);
+  assert.deepEqual(Object.keys(o.settings).sort(), ["accent", "address", "bank", "columns", "footer", "logo", "name", "pay_terms", "phone", "regno", "seal"]);
   assert.equal(o.settings.accent, "#aa3300");
   assert.deepEqual(o.settings.columns, ["金額", "品名", "数量", "税率"]);                // 外せない列は足す
   assert.equal(o.paper.paper, "B5");
@@ -515,6 +515,40 @@ t("0.10.0 請求書は税込の合計から受け取り済みを引く・消費�
   assert.ok(big.invoice.payment_notes[0].includes("より大きい"));
   const none = G.fromMemo({ site: "s", date: "2026-12-08", memo: "クロス 1㎡ @1000" }, ISSUER, {});
   assert.equal(none.invoice.balance_due, none.invoice.grand_total); assert.equal(G.docData(none, {}, "invoice").fields.既入金, "");
-  assert.equal(G.VERSION, "0.10.0");
+});
+t("0.11.0 お支払いの条件からお支払期限を暦で出す(月末・うるう年・年をまたぐ・日数)", () => {
+  assert.equal(G.dueDate("2026-12-08", "eom:1"), "2027-01-31");
+  assert.equal(G.dueDate("2027-01-15", "eom:1"), "2027-02-28");
+  assert.equal(G.dueDate("2027-12-31", "eom:2"), "2028-02-29");
+  assert.equal(G.dueDate("2026-11-30", "eom:0"), "2026-11-30");
+  assert.equal(G.dueDate("2026-12-08", "nm:10"), "2027-01-10");
+  assert.equal(G.dueDate("2026-12-20", "days:14"), "2027-01-03");
+  assert.equal(G.dueDate("2027-02-20", "days:10"), "2027-03-02");
+  assert.equal(G.termsLabel("eom:1"), "月末締め翌月末払い"); assert.equal(G.termsLabel("days:30"), "請求日から30日以内");
+  ["", "eom:3", "nm:0", "nm:31", "days:0", "days:121", "x:1", "eom:1;", null, undefined].forEach((r) => { assert.equal(G.parseTerms(r), null); assert.equal(G.dueDate("2026-12-08", r), ""); });
+  assert.equal(G.dueDate("2026-13-01", "eom:1"), "");
+  G.TERMS.forEach((r) => assert.ok(r === "" || G.parseTerms(r)));
+});
+t("0.11.0 請求書にお支払期限・設定に保存・書き出し・差し込み(見積・日報には入れない)", () => {
+  const memo = { site: "s", date: "2026-12-08", memo: "クロス張替え 20㎡ @1200\n着手金 5000円" };
+  const out = G.fromMemo(memo, ISSUER, { buyer: "佐藤", pay_terms: "eom:1" });
+  assert.equal(out.invoice.due_date, "2027-01-31"); assert.equal(out.invoice.pay_terms_label, "月末締め翌月末払い");
+  assert.equal(out.invoice.check.ok, true); assert.equal(out.invoice.balance_due, 21400);
+  const f = G.docData(out, {}, "invoice").fields;
+  assert.equal(f.支払期限, "2027年1月31日"); assert.equal(f.支払条件, "月末締め翌月末払い");
+  assert.equal(G.docData(out, {}, "estimate").fields.支払期限, ""); assert.equal(G.docData(out, {}, "report").fields.支払条件, "");
+  const none = G.fromMemo(memo, ISSUER, { pay_terms: "bad" });
+  assert.equal(none.invoice.due_date, ""); assert.equal(G.docData(none, {}, "invoice").fields.支払期限, "");
+  assert.equal(G.normalizeSettings({ pay_terms: "nm:25" }).pay_terms, "nm:25");
+  assert.equal(G.normalizeSettings({ pay_terms: "nm:99" }).pay_terms, "");
+  assert.equal(G.defaultSettings().pay_terms, "");
+  assert.equal(G.importSettings(G.exportSettings({ pay_terms: "days:30" }, null)).settings.pay_terms, "days:30");
+  assert.ok(G.PAPER_FIELD_KEYS.includes("支払期限") && G.PAPER_FIELD_KEYS.includes("支払条件"));
+  assert.equal(G.VERSION, "0.11.0");
+});
+t("0.11.0 書類の差し込みの名前はすべて Excel のひな形の「知っている名前」にある(前の版は {{税込合計}} などを知らない名前と表示していた)", () => {
+  const X = require("../xlsx_fill.js");
+  const out = G.fromMemo({ site: "s", date: "2026-12-08", memo: "クロス 1㎡ @1000" }, ISSUER, {});
+  Object.keys(G.docData(out, {}, "invoice").fields).forEach((k) => assert.ok(X.FIELD_KEYS.includes(k), k));
 });
 console.log(`genba tests ok: ${n}`);
