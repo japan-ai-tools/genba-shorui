@@ -117,6 +117,32 @@ t("0.6.1 公共工事の見積内訳書の5項目: 労務費と法定福利費�
   const plain = G.fromMemo({ site: "s", date: "2026-11-25", memo: "クロス 1㎡ @600" }, ISSUER, { buyer: "b" });
   assert.ok(!plain.estimate.notices.some((x) => x.code === "I_PUBLIC_FIVE_ITEMS"));   // 内訳を使わない人には出さない
 });
+t("0.7.0 書いていない5項目を 0円・計上不可で表に並べる(合計は変えない・既定は出さない)", () => {
+  const memo = "[材料] クロス 1㎡ @600\n[労務] 片付け 1式 @9000\n[法定福利] 法定福利 1式 @1000";
+  const base = G.fromMemo({ site: "s", date: "2026-12-05", memo }, ISSUER, { buyer: "b" });
+  assert.equal(base.estimate.five_items, "");
+  assert.deepEqual(base.estimate.breakdown.map((b) => b.category), ["材料費", "労務費", "法定福利費"]);   // 既定は今までどおり
+  const zero = G.fromMemo({ site: "s", date: "2026-12-05", memo }, ISSUER, { buyer: "b", five_items: "zero" });
+  assert.deepEqual(zero.estimate.breakdown.map((b) => [b.category, G.breakdownText(b)]),
+    [["材料費", "600円"], ["労務費", "9,000円"], ["法定福利費", "1,000円"], ["安全衛生経費", "0円"], ["建退共掛金", "0円"]]);
+  assert.equal(zero.invoice.grand_total, base.invoice.grand_total);                  // 合計は変えない
+  const codes = zero.estimate.notices.map((x) => x.code);
+  assert.ok(codes.includes("I_FIVE_ITEMS_FILLED") && !codes.includes("I_PUBLIC_FIVE_ITEMS"));
+  const fm = zero.estimate.notices.find((x) => x.code === "I_FIVE_ITEMS_FILLED").message_ja;
+  assert.ok(fm.includes("安全衛生経費・建退共掛金") && fm.includes("「0円」") && fm.includes("証紙") && !/違反|安い|高い/.test(fm));
+  const fuka = G.fromMemo({ site: "s", date: "2026-12-05", memo }, ISSUER, { buyer: "b", five_items: "fuka" });
+  assert.deepEqual(fuka.estimate.breakdown.slice(3).map((b) => G.breakdownText(b)), ["計上不可", "計上不可"]);
+  const d = G.docData(fuka, {}, "estimate");                                          // Excel のひな形・紙の用紙の欄
+  assert.deepEqual([d.fields.労務費, d.fields.材料費, d.fields.法定福利費, d.fields.安全衛生経費, d.fields.建退共掛金], [9000, 600, 1000, "計上不可", "計上不可"]);
+  assert.deepEqual(G.docData(zero, {}, "estimate").fields.建退共掛金, 0);
+  assert.equal(G.docData(base, {}, "estimate").fields.安全衛生経費, "");               // 選んでいない時は空
+  assert.ok(G.normalizePaper({ fields: [{ key: "労務費", x: 10, y: 10 }] }).fields.length === 1);   // 紙の用紙にも置ける
+  const odd = G.fromMemo({ site: "s", date: "2026-12-05", memo }, ISSUER, { buyer: "b", five_items: "<script>" });
+  assert.equal(odd.estimate.five_items, "");                                          // 知らない値は「出さない」
+  const plain = G.fromMemo({ site: "s", date: "2026-12-05", memo: "クロス 1㎡ @600" }, ISSUER, { buyer: "b", five_items: "fuka" });
+  assert.equal(plain.estimate.breakdown.length, 6);                                   // その他+5項目
+  assert.ok(plain.estimate.notices.some((x) => x.code === "I_FIVE_ITEMS_FILLED"));
+});
 t("0.4.0 画面: はじめて開くと見本が入り、1回押すと3つの書類ができる(簡単な偽の画面で動かす)", () => {
   const fs = require("node:fs"), path = require("node:path"), vm = require("node:vm");
   const page = fs.readFileSync(path.join(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1")), "..", "index.html"), "utf8");
@@ -389,5 +415,106 @@ t("0.6.0 先に出た軽い版の会社の書式(genba-shorui:company:v1)を引�
   assert.equal(s.seal, "");                                  // 画像でない物は捨てる
   assert.equal(s.name, "");
   assert.deepEqual(G.migrateCompany(null).accent, "#1f5fa8");
+});
+t("0.8.0 率で書く行: 労務費・材料費・小計の合計 × 率(円未満切り捨て・計算の元を品名に残す)", () => {
+  const m = G.parseMemo("クロス張替え 12.5㎡ @1,200\n大工 3人工 @25000\n[材料] ボード 20枚 @850\n法定福利費相当額 労務費の15.5%\n安全衛生経費 小計の2%\n[建退共] 掛金 労務費×1.25%\n資材の経費 材料費の3%");
+  const by = Object.fromEntries(m.items.map((it) => [it.category || "その他", it]));
+  assert.equal(by["法定福利費"].unit_price, 11625);                         // 75,000 × 15.5%
+  assert.equal(by["法定福利費"].description, "法定福利費相当額(労務費 75,000円 × 15.5%)");
+  assert.equal(by["安全衛生経費"].unit_price, 2140);                        // 小計 15,000+75,000+17,000=107,000 × 2%(率の行は足さない)
+  assert.equal(by["建退共掛金"].unit_price, 937);                           // 75,000 × 1.25% = 937.5 → 切り捨て
+  const zai = m.items.find((it) => it.description.startsWith("資材の経費"));
+  assert.equal(zai.unit_price, 510); assert.equal(zai.category, undefined); // 区分の語がなければ「その他」(勝手に区分しない)
+  assert.equal(by["法定福利費"].qty100, 100); assert.equal(by["法定福利費"].unit, "式");
+  assert.deepEqual(by["法定福利費"].pct, { base: "労務費", bp: 1550, base_amount: 75000 });
+});
+t("0.8.0 率で書く行: 元がない・0%・100%超は品目にしない(値段を作らない)・話した言い方も読む", () => {
+  const m = G.parseMemo("クロス張替え 10㎡ @1000\n法定福利費相当額 労務費の15%\n諸経費 小計の0%\n諸経費 小計の150%\n端数 小計の0.01%");
+  assert.equal(m.items.length, 2);                                          // クロスと 0.01%(10,000 × 0.01% = 1円)
+  assert.equal(m.items[1].unit_price, 1);
+  assert.ok(m.notes.some((x) => x.includes("元になる労務費の品目がない")));
+  assert.ok(m.notes.includes("諸経費 小計の0%") && m.notes.includes("諸経費 小計の150%"));
+  const sp = G.parseMemo(G.fromSpeech("大工2人工単価25000円次法定福利費相当額労務費の15.5パーセント"));
+  assert.equal(sp.items.length, 2); assert.equal(sp.items[1].unit_price, 7750); assert.equal(sp.items[1].category, "法定福利費");
+  const red = G.parseMemo("弁当 2個 @500 ※\n容器代 小計の10% ※").items[1];
+  assert.equal(red.rate, 8); assert.equal(red.unit_price, 100);
+});
+t("0.8.0 率の行は見積・内訳・請求書の検査までそのまま流れる", () => {
+  const out = G.fromMemo({ site: "s", date: "2026-12-06", memo: "大工 3人工 @25000\n法定福利費相当額 労務費の15.5%" }, ISSUER, { buyer: "山田 様" });
+  assert.deepEqual(out.estimate.breakdown, [{ category: "労務費", amount: 75000 }, { category: "法定福利費", amount: 11625 }]);
+  assert.ok(!out.estimate.notices.some((n) => n.code === "I_WELFARE_NOT_SHOWN"));
+  assert.equal(out.invoice.grand_total, Math.floor(86625 * 1.1));
+  assert.equal(out.invoice.check.ok, true);
+  const w = G.fromMemo({ site: "s", date: "2026-12-06", memo: "大工 1人工 @25000" }, ISSUER, {}).estimate.notices.find((n) => n.code === "I_WELFARE_NOT_SHOWN");
+  assert.ok(w.message_ja.includes("労務費の○%"));
+});
+t("0.9.0 値引きの行: マイナスの1式の品目・書き方いろいろ・読めない値引きは足さない", () => {
+  const one = (l) => G.parseLine(l).item;
+  assert.equal(one("出精値引き -3,000円").unit_price, -3000);
+  assert.equal(one("値引き ▲1万").unit_price, -10000);
+  assert.equal(one("端数値引き 1式 500円").unit_price, -500);
+  assert.equal(one("割引 マイナス5000円").unit_price, -5000);
+  assert.equal(one("値引き 2個 @500").unit_price, -1000);                 // 数量 × 単価を引く
+  assert.equal(one("値引き 2個 @500").description, "値引き");
+  const r = one("出精値引き 1,000 ※");
+  assert.equal(r.rate, 8); assert.equal(r.category, "値引き"); assert.equal(r.discount, true); assert.equal(r.unit, "式");
+  for (const l of ["値引き 一部", "値引き 0円", "値引き 2個 @", "割引 小計の5%"]) assert.ok(G.parseLine(l).note, l);   // 足す品目にはならない
+  const sp = G.parseMemo(G.fromSpeech("クロス張り替え10平米単価1200円次出精値引きマイナス2000円"));
+  assert.equal(sp.items.length, 2); assert.equal(sp.items[1].unit_price, -2000);
+});
+t("0.9.0 値引きは同じ税率の合計から引き、税は値引き後に1回だけ・率の元には入れない・大きすぎる値引きは品目にしない", () => {
+  const out = G.fromMemo({ site: "s", date: "2026-12-07", memo: "クロス張替え 10㎡ @1200\n大工 1人工 @25000\n弁当 2個 @500 ※\n出精値引き -2,000円\n値引き 100円 ※\n諸経費 小計の10%" }, ISSUER, { buyer: "佐藤 様" });
+  const e = out.estimate;
+  assert.deepEqual(e.totals.map((x) => [x.rate, x.amount, x.tax]), [[10, 38800, 3880], [8, 900, 72]]);   // 12,000+25,000+3,800-2,000 / 1,000-100
+  assert.equal(e.items.find((it) => it.description.startsWith("諸経費")).unit_price, 3800);              // 小計 38,000(値引きを入れない)× 10%
+  assert.deepEqual(e.breakdown.find((b) => b.category === "値引き"), { category: "値引き", amount: -2100 });
+  assert.equal(G.breakdownText(e.breakdown.find((b) => b.category === "値引き")), "-2,100円");
+  assert.equal(out.invoice.grand_total, 38800 + 3880 + 900 + 72);
+  assert.equal(out.invoice.check.ok, true);
+  assert.ok(out.invoice.invoice.items.some((it) => it.description === "出精値引き" && it.amount === -2000));
+  const big = G.parseMemo("クロス 1㎡ @1000\n値引き 5000円\n弁当 1個 @500 ※\n値引き 100円");
+  assert.equal(big.items.length, 2);
+  assert.ok(big.notes.some((x) => x.includes("値引き 5,000円") && x.includes("より大きい")));
+  assert.equal(G.parseMemo("値引き 100円 ※\n弁当 1個 @500").items.length, 1);                         // 8%の品目がない値引きは引かない
+});
+t("0.10.0 着手金・前受金などの受け取り済みの行は品目にしない(請求に足されない)・書き方いろいろ・読めない行は記録へ", () => {
+  const paid = (l) => G.parseLine(l).paid;
+  assert.deepEqual(paid("着手金 1式 100000円"), { description: "着手金", amount: 100000 });   // 前の版はこれが品目として請求に足されていた
+  assert.equal(G.parseLine("着手金 1式 100000円").item, undefined);
+  assert.deepEqual(paid("着手金 10万円 受領済み"), { description: "着手金", amount: 100000 });
+  assert.deepEqual(paid("着手金 10万円(受領済み)"), { description: "着手金", amount: 100000 });
+  assert.deepEqual(paid("前受金 50,000円"), { description: "前受金", amount: 50000 });
+  assert.deepEqual(paid("前払い金 2万円 入金済み"), { description: "前払い金", amount: 20000 });
+  assert.deepEqual(paid("内金 30000"), { description: "内金", amount: 30000 });
+  assert.deepEqual(paid("既入金 ▲20,000円"), { description: "既入金", amount: 20000 });
+  for (const l of ["着手金", "着手金 11/20 10万円", "前受金 0円", "内金 一部"]) assert.ok(G.parseLine(l).note, l);   // 金額が1つに決まらない行は作業の記録へ
+  assert.equal(G.parseLine("室内金物 3個 @500").item.unit_price, 500);                  // 「内金」を含むが品目のまま
+  assert.equal(G.parseLine("手前金具 2個 @300").item.unit_price, 300);
+  const m = G.parseMemo("クロス張替え 10㎡ @1200\n着手金 5,000円\n雨で午後中止");
+  assert.equal(m.items.length, 1); assert.deepEqual(m.payments, [{ description: "着手金", amount: 5000 }]); assert.deepEqual(m.notes, ["雨で午後中止"]);
+  const sp = G.parseMemo(G.fromSpeech("クロス張り替え10平米単価1200円次着手金5000円"));
+  assert.equal(sp.items.length, 1); assert.equal(sp.payments[0].amount, 5000);
+});
+
+t("0.10.0 請求書は税込の合計から受け取り済みを引く・消費税は変えない・見積は変えずに知らせる・合計より大きい時は引かない", () => {
+  const out = G.fromMemo({ site: "s", date: "2026-12-08", memo: "クロス張替え 20㎡ @1200\n解体 1式 3万円\n弁当 2個 @500 ※\n着手金 1式 20000円\n内金 5000円 受領済" }, ISSUER, { buyer: "佐藤 様" });
+  const e = out.estimate, iv = out.invoice;
+  assert.deepEqual(e.totals.map((x) => [x.rate, x.amount, x.tax]), [[10, 54000, 5400], [8, 1000, 80]]);   // 受け取り済みは税の計算に入れない
+  assert.equal(iv.grand_total, 60480);
+  assert.equal(iv.paid_total, 25000); assert.equal(iv.balance_due, 35480); assert.deepEqual(iv.payment_notes, []);
+  assert.ok(e.notices.some((n) => n.code === "I_PAYMENT_ON_INVOICE" && n.message_ja.includes("着手金 20,000円")));
+  assert.equal(out.report.payments.length, 2);
+  assert.equal(iv.check.ok, true);
+  assert.ok(!iv.invoice.items.some((it) => /着手金|内金/.test(it.description)));
+  const inv = G.docData(out, {}, "invoice"), est = G.docData(out, {}, "estimate");
+  assert.deepEqual([inv.fields.税込合計, inv.fields.既入金, inv.fields.請求金額], [60480, 25000, 35480]);
+  assert.deepEqual([est.fields.税込合計, est.fields.既入金, est.fields.請求金額], [60480, "", 60480]);   // 見積は全額のまま
+  assert.ok(G.PAPER_FIELD_KEYS.includes("既入金") && G.PAPER_FIELD_KEYS.includes("税込合計"));
+  const big = G.fromMemo({ site: "s", date: "2026-12-08", memo: "クロス 1㎡ @1000\n着手金 10万円" }, ISSUER, {});
+  assert.equal(big.invoice.paid_total, 0); assert.equal(big.invoice.balance_due, 1100);
+  assert.ok(big.invoice.payment_notes[0].includes("より大きい"));
+  const none = G.fromMemo({ site: "s", date: "2026-12-08", memo: "クロス 1㎡ @1000" }, ISSUER, {});
+  assert.equal(none.invoice.balance_due, none.invoice.grand_total); assert.equal(G.docData(none, {}, "invoice").fields.既入金, "");
+  assert.equal(G.VERSION, "0.10.0");
 });
 console.log(`genba tests ok: ${n}`);
