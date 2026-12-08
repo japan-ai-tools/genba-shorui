@@ -2,7 +2,7 @@
    通信しない・標準の部品だけ。請求書の検査は jp-invoice-check と同じ決まり(JPInvoice)を使う。MIT・nexus-tools */
 (function (root) {
   "use strict";
-  var VERSION = "0.6.2";
+  var VERSION = "0.10.0";
   var MAX_ITEMS = 300;              // 1つの書類の品目の上限(大きすぎる入力で固まらないため)
   var MAX_YEN = 100000000000;       // 1行の金額の上限 1,000億円(打ち間違いを止める)
   var J = root.JPInvoice || (typeof require === "function" ? require("./jpinvoice_core.js") : null);
@@ -44,7 +44,7 @@
   var LINE_RE2 = new RegExp("^(.+?)[\\s ]+(\\d[\\d,]*(?:\\.\\d{1,2})?)\\s*(" + UNIT_RE + ")\\s+([\\d,]+(?:万)?)\\s*円\\s*$");
   // 見積の内訳(改正建設業法 2025-12-12 全面施行: 材料費・労務費・法定福利費などの内訳を明示した見積は努力義務)。
   // 行の頭か終わりに [材料] [労務] [法定福利] [安全] [建退共] を書くと、その区分で集計する。「人工」は労務費とみなす
-  var CATEGORIES = ["材料費", "労務費", "法定福利費", "安全衛生経費", "建退共掛金", "その他"];
+  var CATEGORIES = ["材料費", "労務費", "法定福利費", "安全衛生経費", "建退共掛金", "その他", "値引き"];
   var CAT_TAG = {"材料": "材料費", "材料費": "材料費", "材": "材料費", "労務": "労務費", "労務費": "労務費", "法定福利": "法定福利費", "法定福利費": "法定福利費", "福利": "法定福利費",
     "安全": "安全衛生経費", "安全衛生": "安全衛生経費", "安全衛生経費": "安全衛生経費", "建退共": "建退共掛金", "建退共掛金": "建退共掛金", "その他": "その他", "経費": "その他"};
   var CAT_RE = /[\[【]\s*(材料費|材料|材|労務費|労務|法定福利費|法定福利|福利|安全衛生経費|安全衛生|安全|建退共掛金|建退共|その他|経費)\s*[\]】]/;
@@ -55,6 +55,30 @@
     if (cm) t = t.replace(CAT_RE, " ").replace(/\s+/g, " ").trim();
     var reduced = /※|軽減/.test(t);
     t = t.replace(/※|\(軽減\)|軽減/g, "").trim();
+    if (PAID_WORD.test(t)) return parsePaid(t, nfkc(line).trim());
+    if (DISCOUNT_WORD.test(t)) {
+      // 0.9.0 値引きの行。値引きの語がある行は、読めても読めなくても「足す」品目にはしない(値引きが請求に足される事故を防ぐ)
+      var qm = LINE_RE.exec(t) || LINE_RE2.exec(t), dm = null, dv = null;
+      if (qm) {   // 「値引き 2個 @500」= 数量 × 単価(円未満切り捨て)を引く
+        var dq = parseQty(qm[2]), dp = parseYen(qm[4]);
+        if (dq != null && dp != null) { dm = [t, qm[1]]; dv = Math.floor(dq * dp / 100); }
+      } else {
+        dm = DISCOUNT_RE.exec(t);
+        if (dm && /[@×xX*]$/.test(dm[1].trim())) dm = null;
+        dv = dm ? parseYen(dm[2]) : null;
+      }
+      if (!dm || dv == null || dv === 0) return {note: nfkc(line).trim()};
+      return {item: {description: dm[1].trim(), qty100: 100, unit: "式", unit_price: -dv, rate: reduced ? 8 : 10, reduced: reduced, category: "値引き", discount: true}};
+    }
+    var pm = PCT_RE.exec(t);
+    if (pm) {
+      var bp = parsePct(pm[3]);
+      if (bp == null) return {note: nfkc(line).trim()};
+      var pc = category || pctCategory(pm[1]);
+      var pit = {description: pm[1].trim(), qty100: 100, unit: "式", unit_price: 0, rate: reduced ? 8 : 10, reduced: reduced, pct: {base: pm[2], bp: bp}};
+      if (pc) pit.category = pc;
+      return {item: pit};
+    }
     var m = LINE_RE.exec(t) || LINE_RE2.exec(t);
     if (!m) return {note: nfkc(line).trim()};
     var qty = parseQty(m[2]), price = parseYen(m[4]);
@@ -66,15 +90,91 @@
     return {item: it};
   }
 
+  // 0.10.0 受け取り済みのお金: 「着手金 10万円 受領済み」「前受金 50,000円」「内金 1式 30000円」。
+  // 品名に 着手金・前受金・前払金・内金・前金・既入金・入金済・受領済 のどれかがある行は、読めても読めなくても「足す」品目にしない
+  // (前の版では「着手金 1式 100000円」が品目として請求に足され、消費税までかかっていた)。
+  // 金額は受け取った税込の額として扱い、請求書で「税込の合計 − 受け取り済み = 今回のご請求額」にする。消費税の計算(税率ごとの合計)は変えない。
+  // 金額が1つに決まらない行(数字が2つ以上・数字が無い)は作業の記録に残す(値段を作らない)。「室内金物」「前金具」は対象外
+  var PAID_WORD = /着手金|前受け?金|前払い?金|(?<!室)内金(?![物具属])|(?<!手)前金(?![物具属])|既入金|入金済|受領済|受取済|受け取り済/;
+  function parsePaid(t, raw) {
+    var desc = t.replace(/[\s ]*\(?\s*(?:受領済み?|入金済み?|受取済み?|受け取り済み?)\s*\)?[\s ]*$/, "").trim(), amount = null;
+    var qm = LINE_RE.exec(desc) || LINE_RE2.exec(desc), label = desc;
+    if (qm) {
+      var q = parseQty(qm[2]), pr = parseYen(qm[4]);
+      if (q != null && pr != null) { amount = Math.floor(q * pr / 100); label = qm[1].trim(); }
+    } else {
+      var nums = desc.match(/\d[\d,]*(?:\.\d+)?\s*万?/g) || [];
+      if (nums.length === 1) {
+        amount = parseYen(nums[0]);
+        label = desc.replace(/[\s ]*(?:-|‐|−|▲|△)?\s*\d[\d,]*(?:\.\d+)?\s*万?\s*円?[\s ]*/, " ").trim() || "受け取り済み";
+      }
+    }
+    if (amount == null || amount <= 0 || amount > MAX_YEN) return {note: raw};
+    return {paid: {description: label, amount: amount}};
+  }
+
+  // 0.8.0 率で書く行: 「法定福利費相当額 労務費の15.5%」「安全衛生経費 小計の2%」。
+  // 率は使う人が決めた値(NEXUS は率を決めない・判断しない)。元になる金額は同じメモの品目の合計(率の行どうしは足さない)。
+  // 金額は 元の合計 × 率 の円未満切り捨て。元が0円の時は品目にせず作業の記録に残す(値段を作らない)
+  var PCT_BASES = ["労務費", "材料費", "小計"];
+  var PCT_RE = /^(.+?)[\s ]*(労務費|材料費|小計)\s*(?:の|×|x|X|\*)?\s*(\d{1,3}(?:\.\d{1,2})?)\s*(?:%|パーセント)$/;
+  function parsePct(s) {
+    var p = String(s).split("."), bp = parseInt(p[0], 10) * 100 + parseInt(((p[1] || "") + "00").slice(0, 2), 10);
+    return bp > 0 && bp <= 10000 ? bp : null;
+  }
+  function pctText(bp) { return qtyText(bp) + "%"; }
+  function pctCategory(desc) {
+    var d = nfkc(desc);
+    if (/法定福利/.test(d)) return "法定福利費";
+    if (/安全/.test(d)) return "安全衛生経費";
+    if (/建退共/.test(d)) return "建退共掛金";
+    return null;
+  }
+  // 0.9.0 値引き: 「出精値引き -3,000円」「値引き ▲1万」「端数値引き 1式 500円」。品名に 値引・割引・出精 のどれかがある行。
+  // 金額はマイナスの1式の品目にし、同じ税率の合計から引く(税率ごとに引くので、消費税も値引き後の額で1回だけ計算する)。
+  // 軽減税率(8%)の品目の値引きは行に「※」か「軽減」を付ける。値引きは率の行の元(労務費・小計など)に入れない。
+  // 値引きがその税率の品目の合計より大きい時は、品目にせず作業の記録に残す(マイナスの請求書を作らない)
+  var DISCOUNT_WORD = /値引|割引|出精/;
+  var DISCOUNT_RE = /^(.+?)[\s ]*(?:1\s*式\s*)?(?:-|‐|−|―|ー|▲|△|マイナス)?\s*([\d,]+(?:万)?)\s*円?$/;
+  function resolveDiscounts(items, notes) {
+    var pos = {}, neg = {};
+    items.forEach(function (it) { var k = it.rate, a = lineAmount(it); if (it.discount) neg[k] = (neg[k] || 0) - a; else pos[k] = (pos[k] || 0) + a; });
+    return items.filter(function (it) {
+      if (!it.discount || neg[it.rate] <= (pos[it.rate] || 0)) return true;
+      notes.push(it.description + " " + (-it.unit_price).toLocaleString("ja-JP") + "円(値引きが " + it.rate + "% の品目の合計 " + (pos[it.rate] || 0).toLocaleString("ja-JP") + "円 より大きいため金額にしていません)");
+      return false;
+    });
+  }
+
+  function resolvePct(items, notes) {
+    var plain = items.filter(function (it) { return !it.pct && !it.discount; }), out = [];
+    items.forEach(function (it) {
+      if (!it.pct) { out.push(it); return; }
+      var base = plain.filter(function (x) { return it.pct.base === "小計" || (x.category || (x.unit === "人工" ? "労務費" : "")) === it.pct.base; })
+        .reduce(function (s, x) { return s + lineAmount(x); }, 0);
+      var label = it.description + " " + it.pct.base + "の" + pctText(it.pct.bp);
+      if (!base) { notes.push(label + "(元になる" + it.pct.base + "の品目がないため金額にしていません)"); return; }
+      var amount = Math.floor(base * it.pct.bp / 10000);
+      if (!amount) { notes.push(label + "(1円未満になるため金額にしていません)"); return; }
+      it.unit_price = amount;
+      it.pct = {base: it.pct.base, bp: it.pct.bp, base_amount: base};
+      it.description = it.description + "(" + it.pct.base + " " + base.toLocaleString("ja-JP") + "円 × " + pctText(it.pct.bp) + ")";
+      out.push(it);
+    });
+    return out;
+  }
+
   function parseMemo(text) {
-    var lines = nfkc(text).split(/\r?\n/), items = [], notes = [];
+    var lines = nfkc(text).split(/\r?\n/), items = [], notes = [], payments = [];
     lines.forEach(function (l) {
       var r = parseLine(l);
       if (!r) return;
-      if (r.item) items.push(r.item); else notes.push(r.note);
+      if (r.item) items.push(r.item); else if (r.paid) payments.push(r.paid); else notes.push(r.note);
     });
     if (items.length > MAX_ITEMS) throw err("品目が多すぎます(" + items.length + "件)。1つの書類は " + MAX_ITEMS + " 件までです。");
-    return {items: items, notes: notes};
+    items = resolveDiscounts(resolvePct(items, notes), notes);
+    if (items.length > MAX_ITEMS) throw err("品目が多すぎます(" + items.length + "件)。1つの書類は " + MAX_ITEMS + " 件までです。");
+    return {items: items, notes: notes, payments: payments};
   }
 
   // ---- 日報 ----
@@ -92,7 +192,7 @@
       return {name: name, hours100: h};
     });
     return {kind: "report", site: site, date: date, weather: nfkc(input.weather).trim(), workers: workers,
-      notes: memo.notes, items: memo.items, photos: (input.photos || []).map(function (p) { return nfkc(p).trim(); }).filter(Boolean)};
+      notes: memo.notes, items: memo.items, payments: memo.payments, photos: (input.photos || []).map(function (p) { return nfkc(p).trim(); }).filter(Boolean)};
   }
 
   // ---- 見積(日報の品目をそのまま流す。打ち直さない) ----
@@ -100,6 +200,7 @@
     opts = opts || {};
     var items = (report.items || []).map(function (it) {
       var c = {description: it.description, qty100: it.qty100, unit: it.unit, unit_price: it.unit_price, rate: it.rate, reduced: !!it.reduced, category: it.category || "その他"};
+      if (it.discount) c.discount = true;
       c.amount = lineAmount(c);
       return c;
     });
@@ -107,32 +208,46 @@
     var est = {kind: "estimate", site: report.site, date: opts.date || report.date, buyer: nfkc(opts.buyer).trim(),
       valid_days: opts.valid_days || 30, price_basis: "exclusive", rounding: opts.rounding || "floor", items: items};
     est.totals = totalsByRate(items, est.price_basis, est.rounding);
-    est.breakdown = breakdown(items);
+    est.five_items = FIVE_MODES[opts.five_items] ? opts.five_items : "";
+    est.breakdown = breakdown(items, est.five_items);
     est.notices = breakdownNotices(est.breakdown, items);
+    est.payments = (report.payments || []).map(function (p) { return {description: p.description, amount: p.amount}; });
+    if (est.payments.length) est.notices.push({code: "I_PAYMENT_ON_INVOICE", message_ja: "受け取り済みのお金(" + est.payments.map(function (p) { return p.description + " " + p.amount.toLocaleString("ja-JP") + "円"; }).join("、") + ")は見積の金額に入れていません。請求書で税込の合計から差し引きます(消費税は品目の税率ごとの合計で計算し、受け取り済みの額では計算し直しません)。"});
     return est;
   }
 
   // 区分ごとの税抜の合計(書いた区分だけ。0円の区分は出さない)
-  function breakdown(items) {
+  // 0.7.0: five_items を "zero" か "fuka" にすると、公共工事の見積内訳書の5項目のうち書いていない項目も表に並べ、
+  // 「0円」(和歌山県の Q&A の書き方)か「計上不可」(福島県の書き方)と書く。合計の金額は変えない。どちらにするかは使う人が出す先の決まりで選ぶ
+  var FIVE_ITEMS = ["労務費", "材料費", "法定福利費", "安全衛生経費", "建退共掛金"];
+  var FIVE_MODES = {zero: "0円", fuka: "計上不可"};
+  function breakdown(items, five) {
     var sums = {};
     items.forEach(function (it) { var k = it.category || "その他"; sums[k] = (sums[k] || 0) + it.amount; });
-    return CATEGORIES.filter(function (k) { return sums[k] != null; }).map(function (k) { return {category: k, amount: sums[k]}; });
+    var out = CATEGORIES.filter(function (k) { return sums[k] != null || (FIVE_MODES[five] && FIVE_ITEMS.indexOf(k) >= 0); }).map(function (k) {
+      if (sums[k] != null) return {category: k, amount: sums[k]};
+      return {category: k, amount: 0, filled: five, text: FIVE_MODES[five]};   // 書いていない項目: 金額は0のまま、表には選んだ書き方
+    });
+    return out;
   }
+  function breakdownText(b) { return b.filled ? b.text : b.amount.toLocaleString("ja-JP") + "円"; }
   // お知らせ(止めない)。法律の判断はしない。内訳を書くかは使う人が決める
   function breakdownNotices(bd, items) {
-    var has = {}, out = [];
-    bd.forEach(function (b) { has[b.category] = true; });
+    var has = {}, out = [], filled = [];
+    bd.forEach(function (b) { if (b.filled) filled.push(b.category); else has[b.category] = true; });
     if (!has["労務費"]) out.push({code: "I_LABOR_NOT_SHOWN", message_ja: "労務費の内訳がありません。改正建設業法(2025-12-12 全面施行)で、材料費・労務費などの内訳を明示した見積は努力義務です。行に [労務] を付けるか、単位を「人工」にすると分けて出します。"});
-    if (has["労務費"] && !has["法定福利費"]) out.push({code: "I_WELFARE_NOT_SHOWN", message_ja: "法定福利費(一人親方は「法定福利費相当額」)の行がありません。見積の内訳に入れる経費の1つです。入れる場合は行に [法定福利] を付けてください。"});
+    if (has["労務費"] && !has["法定福利費"]) out.push({code: "I_WELFARE_NOT_SHOWN", message_ja: "法定福利費(一人親方は「法定福利費相当額」)の行がありません。見積の内訳に入れる経費の1つです。入れる場合は行に [法定福利] を付けるか、「法定福利費相当額 労務費の○%」と率で書いてください(率は自分で決めた値。このページは率を決めません)。"});
     var days = (items || []).filter(function (it) { return it.unit === "人工"; });
     if (days.length) {
       var shown = days.slice(0, 5).map(function (it) { return it.description + " " + it.unit_price.toLocaleString("ja-JP") + "円"; }).join("、") + (days.length > 5 ? " ほか" + (days.length - 5) + "行" : "");
       out.push({code: "I_LABOR_DAY_RATE", message_ja: "1人工あたりの単価: " + shown + "。公共工事設計労務単価(国土交通省・令和8年3月から適用・8時間あたり)は、事業主が負担する必要経費(法定福利費の事業主負担分・安全管理費など)を含まない値で、それを加えた参考値は括弧書きで別に示されています。単価を比べるときは、どちらの値と比べているかを確かめてください(このアプリは金額の妥当さを判断しません)。"});
     }
+    if (filled.length && !(has["労務費"] && has["法定福利費"])) out.push({code: "I_FIVE_ITEMS_FILLED", message_ja: "書いていない項目(" + filled.join("・") + ")を、内訳の表に「" + FIVE_MODES[bd.filter(function (b) { return b.filled; })[0].filled] + "」と書きました。金額の合計は変えていません。労務費・法定福利費の行がある時は、行に [労務] [法定福利] を付けて分けてください。書き方は出す先の決まりで確かめてください(このアプリは発注者ごとの決まりは判断しません)。"});
     // 0.6.1(0.6.2 で和歌山県の「0」と建退共の注記): 労務費と法定福利費まで分けている人にだけ、公共工事で求められる5項目の残りを知らせる(止めない・発注者ごとの決まりは判断しない)
     if (has["労務費"] && has["法定福利費"]) {
       var five = ["労務費", "材料費", "法定福利費", "安全衛生経費", "建退共掛金"], miss = five.filter(function (k) { return !has[k]; });
-      if (miss.length) out.push({code: "I_PUBLIC_FIVE_ITEMS", message_ja: "公共工事の見積内訳書では、労務費・材料費・法定福利費・安全衛生経費・建退共掛金の5項目をすべて書くよう求める発注者があります(例: 福島県は令和8年6月1日以降に入札公告する県の工事で、書いていない内訳書は原則無効。出せない項目は「計上不可」などと書く。和歌山県の入札の Q&A は、該当がない経費は空欄にせず「0」と書く)。書き方は出す先の決まりに合わせてください。建退共掛金は、元請などが証紙の交付の事務を引き受けている場合は計上しないことがあります(国土交通省「労務費に関する基準」の運用方針)。この見積に無い項目: " + miss.join("・") + "。民間の工事で書くかは使う人が決めます(このアプリは発注者ごとの決まりは判断しません)。"});
+      if (miss.length && filled.length) out.push({code: "I_FIVE_ITEMS_FILLED", message_ja: "書いていない項目(" + filled.join("・") + ")を、内訳の表に「" + FIVE_MODES[bd.filter(function (b) { return b.filled; })[0].filled] + "」と書きました。金額の合計は変えていません。この書き方でよいかは出す先の決まり(入札の公告・Q&A など)で確かめてください(福島県は「計上不可」などと書ける、和歌山県の入札の Q&A は空欄にせず「0」と書く)。建退共掛金は、元請などが証紙の交付の事務を引き受けている場合は計上しないことがあります(国土交通省「労務費に関する基準」の運用方針)。このアプリは発注者ごとの決まりは判断しません。"});
+      else if (miss.length) out.push({code: "I_PUBLIC_FIVE_ITEMS", message_ja: "公共工事の見積内訳書では、労務費・材料費・法定福利費・安全衛生経費・建退共掛金の5項目をすべて書くよう求める発注者があります(例: 福島県は令和8年6月1日以降に入札公告する県の工事で、書いていない内訳書は原則無効。出せない項目は「計上不可」などと書く。和歌山県の入札の Q&A は、該当がない経費は空欄にせず「0」と書く)。書き方は出す先の決まりに合わせてください。建退共掛金は、元請などが証紙の交付の事務を引き受けている場合は計上しないことがあります(国土交通省「労務費に関する基準」の運用方針)。この見積に無い項目: " + miss.join("・") + "。民間の工事で書くかは使う人が決めます(このアプリは発注者ごとの決まりは判断しません)。"});
     }
     return out;
   }
@@ -155,12 +270,18 @@
       buyer: {name: nfkc(opts.buyer || estimate.buyer).trim()},
       date: opts.date || estimate.date,
       price_basis: estimate.price_basis, rounding: estimate.rounding,
-      items: estimate.items.map(function (it) { return {description: it.description + "(" + qtyText(it.qty100) + it.unit + " × " + it.unit_price.toLocaleString("ja-JP") + "円)", amount: it.amount, rate: it.rate, reduced: it.reduced}; }),
+      items: estimate.items.map(function (it) { return {description: it.discount ? it.description : it.description + "(" + qtyText(it.qty100) + it.unit + " × " + it.unit_price.toLocaleString("ja-JP") + "円)", amount: it.amount, rate: it.rate, reduced: it.reduced}; }),
       totals: estimate.totals.map(function (t) { return {rate: t.rate, amount: t.amount, tax: t.tax}; })
     };
     var check = J.checkInvoice(inv, null, "issue");
     var total = inv.totals.reduce(function (s, t) { return s + t.amount + t.tax; }, 0);
-    return {kind: "invoice", site: estimate.site, invoice: inv, check: check, grand_total: total};
+    // 0.10.0 受け取り済み(着手金など)を税込の合計から差し引く。合計より大きい時は差し引かずに知らせる(マイナスの請求書を作らない)
+    var paid = (estimate.payments || []).slice(), paidTotal = paid.reduce(function (s, p) { return s + p.amount; }, 0), payNotes = [];
+    if (paidTotal > total) {
+      payNotes.push("受け取り済みのお金の合計 " + paidTotal.toLocaleString("ja-JP") + "円 が請求の税込の合計 " + total.toLocaleString("ja-JP") + "円 より大きいため、差し引いていません。金額を確かめてください。");
+      paid = []; paidTotal = 0;
+    }
+    return {kind: "invoice", site: estimate.site, invoice: inv, check: check, grand_total: total, paid: paid, paid_total: paidTotal, balance_due: total - paidTotal, payment_notes: payNotes};
   }
 
 
@@ -299,10 +420,16 @@
       "合計": e.totals.reduce(function (a, t) { return a + t.amount; }, 0),
       "10%対象": by[10] ? by[10].amount : 0, "消費税10%": by[10] ? by[10].tax : 0,
       "8%対象": by[8] ? by[8].amount : 0, "消費税8%": by[8] ? by[8].tax : 0,
-      "請求金額": iv.grand_total, "軽減の注記": reduced ? "※は軽減税率(8%)の対象です。" : "",
+      "請求金額": kind === "invoice" ? (iv.balance_due == null ? iv.grand_total : iv.balance_due) : iv.grand_total,
+      "税込合計": iv.grand_total, "既入金": kind === "invoice" && iv.paid_total ? iv.paid_total : "", "軽減の注記": reduced ? "※は軽減税率(8%)の対象です。" : "",
       "作業した人": r.workers.map(function (w) { return w.name + " " + qtyText(w.hours100) + "時間"; }).join("、"),
       "作業の記録": r.notes.join("、"), "有効期限": kind === "estimate" ? "発行から" + e.valid_days + "日" : ""
     };
+    // 0.7.0: 見積内訳書の5項目(Excel のひな形の {{労務費}} など・紙の用紙)。書いていない項目は空、0円・計上不可を選んだ時はその書き方
+    FIVE_ITEMS.forEach(function (k) {
+      var b = (e.breakdown || []).filter(function (x) { return x.category === k; })[0];
+      fields[k] = !b ? "" : (b.filled ? (b.filled === "zero" ? 0 : b.text) : b.amount);
+    });
     var items = e.items.map(function (it, i) {
       return {"No": i + 1, "品名": it.description + (it.reduced ? " ※" : ""), "数量": it.qty100 / 100, "単位": it.unit, "単価": it.unit_price,
         "金額": it.amount, "税率": it.rate + "%" + (it.reduced ? "(軽減)" : ""), "区分": it.category || "その他"};
@@ -334,7 +461,7 @@
   }
   function serializePaper(p) { return JSON.stringify(normalizePaper(p)); }
   function FIELD_KEYS_ALL() {
-    return ["書類名", "現場名", "日付", "天気", "お客様", "自分の名前", "登録番号", "住所", "電話", "振込先", "備考", "合計", "10%対象", "消費税10%", "8%対象", "消費税8%", "請求金額", "軽減の注記", "作業した人", "作業の記録", "有効期限"].concat(PAPER_ITEM_KEYS);
+    return ["書類名", "現場名", "日付", "天気", "お客様", "自分の名前", "登録番号", "住所", "電話", "振込先", "備考", "合計", "10%対象", "消費税10%", "8%対象", "消費税8%", "税込合計", "既入金", "請求金額", "軽減の注記", "作業した人", "作業の記録", "有効期限"].concat(FIVE_ITEMS, PAPER_ITEM_KEYS);
   }
   function yenText(v) { return typeof v === "number" ? v.toLocaleString("ja-JP") : String(v == null ? "" : v); }
   // 印字する文字と位置(mm・ずれの補正込み)。品目の列は「行の間隔」ずつ下へ、決めた行数まで
@@ -352,7 +479,7 @@
         var v = data.fields[f.key];
         if (v === "" || v == null) return;
         if (/8%/.test(f.key) && v === 0 && (data.rates || []).indexOf(8) < 0) return;   // 軽減税率の品目がない時は 8% の欄に 0 を印字しない
-        out.push({key: f.key, text: yenText(v), x: f.x + p.dx, y: f.y + p.dy, size: size, align: /^(合計|10%対象|消費税10%|8%対象|消費税8%|請求金額)$/.test(f.key) ? "right" : "left"});
+        out.push({key: f.key, text: yenText(v), x: f.x + p.dx, y: f.y + p.dy, size: size, align: /^(合計|10%対象|消費税10%|8%対象|消費税8%|税込合計|既入金|請求金額)$/.test(f.key) ? "right" : "left"});
       }
     });
     if (n > p.rows && p.fields.some(function (f) { return PAPER_ITEM_KEYS.indexOf(f.key) >= 0; })) warn.push("品目が " + n + " 件ありますが、用紙の品目の行は " + p.rows + " 行です。" + (n - p.rows) + " 件は印字されません(行数を増やすか、別の紙にしてください)。");
@@ -360,7 +487,7 @@
   }
 
   var api = {VERSION: VERSION, MAX_ITEMS: MAX_ITEMS, parseLine: parseLine, parseMemo: parseMemo, parseQty: parseQty, parseYen: parseYen, qtyText: qtyText,
-    lineAmount: lineAmount, CATEGORIES: CATEGORIES, breakdown: breakdown, breakdownNotices: breakdownNotices, makeReport: makeReport, makeEstimate: makeEstimate, makeInvoice: makeInvoice, totalsByRate: totalsByRate, fromMemo: fromMemo, fromSpeech: fromSpeech, kanjiToInt: kanjiToInt,
+    lineAmount: lineAmount, PCT_BASES: PCT_BASES, CATEGORIES: CATEGORIES, FIVE_ITEMS: FIVE_ITEMS, FIVE_MODES: FIVE_MODES, breakdown: breakdown, breakdownText: breakdownText, breakdownNotices: breakdownNotices, makeReport: makeReport, makeEstimate: makeEstimate, makeInvoice: makeInvoice, totalsByRate: totalsByRate, fromMemo: fromMemo, fromSpeech: fromSpeech, kanjiToInt: kanjiToInt,
     COLUMNS: COLUMNS, COLUMNS_REQUIRED: COLUMNS_REQUIRED, defaultSettings: defaultSettings, normalizeSettings: normalizeSettings, migrateCompany: migrateCompany, exportSettings: exportSettings, importSettings: importSettings,
     KIND_TITLE: KIND_TITLE, docData: docData, dateJa: dateJa, PAPERS: PAPERS, PAPER_ITEM_KEYS: PAPER_ITEM_KEYS, PAPER_FIELD_KEYS: FIELD_KEYS_ALL(), defaultPaper: defaultPaper, normalizePaper: normalizePaper, serializePaper: serializePaper, paperTexts: paperTexts};
   if (typeof module !== "undefined" && module.exports) module.exports = api; else root.Genba = api;
