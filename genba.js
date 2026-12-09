@@ -2,7 +2,7 @@
    通信しない・標準の部品だけ。請求書の検査は jp-invoice-check と同じ決まり(JPInvoice)を使う。MIT・nexus-tools */
 (function (root) {
   "use strict";
-  var VERSION = "0.11.0";
+  var VERSION = "0.12.0";
   var MAX_ITEMS = 300;              // 1つの書類の品目の上限(大きすぎる入力で固まらないため)
   var MAX_YEN = 100000000000;       // 1行の金額の上限 1,000億円(打ち間違いを止める)
   var J = root.JPInvoice || (typeof require === "function" ? require("./jpinvoice_core.js") : null);
@@ -316,6 +316,44 @@
   }
 
 
+  // ---- 0.12.0 領収書(お金を受け取った時に渡す)。請求書の「今回のご請求金額」をそのまま流す(打ち直さない) ----
+  // 収入印紙の目安: 印紙税 第17号の1文書(売上代金に係る金銭の受取書)の税額(国税庁 タックスアンサー No.7105)。
+  // 受取金額 5万円未満は非課税。消費税額等が区分記載されていれば、その額は記載金額に含めない(No.7124。第1号・第2号・第17号文書に限る。
+  // 免税事業者はこの扱いが無い)。1,000万円を超える額は表を持たず「国税庁の表で確かめる」と出す(作った値を出さない)。
+  // このアプリは印紙を貼るかを判断しない(営業に関しない受取書・電子で渡す場合などの扱いは使う人が確かめる)
+  var STAMP_TABLE = [[1000000, 200], [2000000, 400], [3000000, 600], [5000000, 1000], [10000000, 2000]];
+  function stampDuty(base) {
+    base = Number(base);
+    if (!isFinite(base) || base < 0) return {needed: false, amount: 0, known: true};
+    if (base < 50000) return {needed: false, amount: 0, known: true};
+    for (var i = 0; i < STAMP_TABLE.length; i++) if (base <= STAMP_TABLE[i][0]) return {needed: true, amount: STAMP_TABLE[i][1], known: true};
+    return {needed: true, amount: null, known: false};
+  }
+  var REGNO_RE = /^T\d{13}$/;
+  function makeReceipt(invOut, opts) {
+    opts = opts || {};
+    var inv = invOut.invoice, amount = invOut.balance_due == null ? invOut.grand_total : invOut.balance_due;
+    var date = nfkc(opts.date || inv.date).trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || isNaN(Date.parse(date + "T00:00:00Z")) || new Date(date + "T00:00:00Z").toISOString().slice(0, 10) !== date) throw err("領収書の日付は 2026-12-09 の形で、暦にある日を入れてください。");
+    var proviso = nfkc(opts.proviso).trim().slice(0, 60) || (invOut.site + " 工事代金として");
+    var registered = REGNO_RE.test(inv.issuer.registration_number || "");
+    // 税率ごとの内訳を書けるのは、請求の全額を受け取った時だけ(着手金などを差し引いた残りは、税率ごとに分けられないので書かない)
+    var full = !invOut.paid_total;
+    var byRate = full ? inv.totals.map(function (t) { return {rate: t.rate, amount: t.amount, tax: t.tax}; }) : [];
+    var taxShown = full && registered;
+    var base = taxShown ? byRate.reduce(function (s, t) { return s + t.amount; }, 0) : amount;
+    var st = stampDuty(base), notes = [];
+    if (!amount) notes.push("受け取る金額が0円です。領収書の金額を確かめてください。");
+    if (!full) notes.push("着手金など受け取り済みのお金を差し引いた残り(" + amount.toLocaleString("ja-JP") + "円)の領収書です。税率ごとの内訳は書いていません。受け取り済みのお金の領収書は、受け取った時に別に出してください。");
+    if (st.needed && st.known) notes.push("収入印紙の目安: 記載金額 " + base.toLocaleString("ja-JP") + "円" + (taxShown ? "(税率ごとの消費税を分けて書いているので税抜の額)" : "(税込の額)") + " → " + st.amount.toLocaleString("ja-JP") + "円の印紙(印紙税 第17号の1文書・国税庁 No.7105)。紙で渡す時は、印紙を貼って消印をしてください。");
+    else if (st.needed) notes.push("記載金額が1,000万円を超えています。収入印紙の額は国税庁の印紙税額一覧表(No.7141)で確かめてください。");
+    else notes.push("記載金額 " + base.toLocaleString("ja-JP") + "円" + (taxShown ? "(税抜)" : "(税込)") + " は5万円未満なので、印紙税はかかりません(国税庁 No.7105)。");
+    if (!registered && amount >= 50000) notes.push("登録番号が無い(免税事業者の)時は、消費税を分けて書いても記載金額は税込の額です(国税庁 No.7124)。");
+    notes.push("印紙を貼るかの最後の判断は使う人です(営業に関しない受取書は非課税など、例外があります)。このアプリは判断しません。");
+    return {kind: "receipt", site: invOut.site, date: date, buyer: inv.buyer.name, issuer: inv.issuer, amount: amount, proviso: proviso,
+      by_rate: byRate, tax_shown: taxShown, stamp_base: base, stamp: st, notes: notes};
+  }
+
   // ---- 話した文を行に分ける(0.5.0・戦略 0h「話すだけで日報・見積」) ----
   // スマホのキーボードの音声入力で話すと「クロス張り替え12.5平米単価1200円次養生一式8000円」のように
   // 1続きの文になる。それを「1行に1つ」のメモに直す。このページ自体は音声を扱わない(声は OS のキーボードが文字にする)。
@@ -378,7 +416,7 @@
   // メモ1つから3つの書類をまとめて作る(画面とテストの入口)
   function fromMemo(input, issuer, opts) {
     var r = makeReport(input), e = makeEstimate(r, opts), i = makeInvoice(e, issuer, opts);
-    return {report: r, estimate: e, invoice: i};
+    return {report: r, estimate: e, invoice: i, receipt: makeReceipt(i, {date: (opts || {}).receipt_date, proviso: (opts || {}).proviso})};
   }
 
   // ---- 0.6.0 自社の設定(屋号・住所・電話・登録番号・振込先・ロゴ・印影・下の一言・色・品目の表の列の順) ----
@@ -437,16 +475,16 @@
   }
 
   // ---- 0.6.0 書類の中身を差し込み用の値にする(Excel のひな形と紙の用紙で同じものを使う) ----
-  var KIND_TITLE = {report: "作業日報", estimate: "御見積書", invoice: "請求書"};
+  var KIND_TITLE = {report: "作業日報", estimate: "御見積書", invoice: "請求書", receipt: "領収書"};
   function honorific(n) { n = String(n || "").trim(); return !n ? "" : (/(様|御中|殿)$/.test(n) ? n : n + " 様"); }
   function dateJa(d) { var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(d || ""); return m ? m[1] + "年" + (+m[2]) + "月" + (+m[3]) + "日" : String(d || ""); }
   function docData(out, settings, kind) {
-    var s = normalizeSettings(settings), r = out.report, e = out.estimate, iv = out.invoice, inv = iv.invoice, by = {};
+    var s = normalizeSettings(settings), r = out.report, e = out.estimate, iv = out.invoice, inv = iv.invoice, by = {}, rc = out.receipt || null;
     kind = KIND_TITLE[kind] ? kind : "invoice";
     e.totals.forEach(function (t) { by[t.rate] = t; });
     var reduced = e.items.some(function (it) { return it.reduced; });
     var fields = {
-      "書類名": KIND_TITLE[kind], "現場名": r.site, "日付": dateJa(kind === "report" ? r.date : inv.date), "天気": r.weather,
+      "書類名": KIND_TITLE[kind], "現場名": r.site, "日付": dateJa(kind === "report" ? r.date : kind === "receipt" && rc ? rc.date : inv.date), "天気": r.weather,
       "お客様": honorific(inv.buyer.name), "自分の名前": inv.issuer.name, "登録番号": inv.issuer.registration_number,
       "住所": s.address, "電話": s.phone, "振込先": kind === "invoice" ? s.bank : "", "備考": s.footer,
       "合計": e.totals.reduce(function (a, t) { return a + t.amount; }, 0),
@@ -456,8 +494,12 @@
       "税込合計": iv.grand_total, "既入金": kind === "invoice" && iv.paid_total ? iv.paid_total : "", "軽減の注記": reduced ? "※は軽減税率(8%)の対象です。" : "",
       "作業した人": r.workers.map(function (w) { return w.name + " " + qtyText(w.hours100) + "時間"; }).join("、"),
       "作業の記録": r.notes.join("、"), "有効期限": kind === "estimate" ? "発行から" + e.valid_days + "日" : "",
-      "支払期限": kind === "invoice" && iv.due_date ? dateJa(iv.due_date) : "", "支払条件": kind === "invoice" ? (iv.pay_terms_label || "") : ""
+      "支払期限": kind === "invoice" && iv.due_date ? dateJa(iv.due_date) : "", "支払条件": kind === "invoice" ? (iv.pay_terms_label || "") : "",
+      "領収金額": kind === "receipt" && rc ? rc.amount : "", "但し書き": kind === "receipt" && rc ? "但し " + rc.proviso : "",
+      "印紙税": kind === "receipt" && rc && rc.stamp.needed && rc.stamp.known ? rc.stamp.amount : ""
     };
+    // 0.12.0: 全額を受け取っていない領収書には税率ごとの欄を入れない(分けられないため)
+    if (kind === "receipt" && rc && !rc.by_rate.length) ["10%対象", "消費税10%", "8%対象", "消費税8%"].forEach(function (k) { fields[k] = ""; });
     // 0.7.0: 見積内訳書の5項目(Excel のひな形の {{労務費}} など・紙の用紙)。書いていない項目は空、0円・計上不可を選んだ時はその書き方
     FIVE_ITEMS.forEach(function (k) {
       var b = (e.breakdown || []).filter(function (x) { return x.category === k; })[0];
@@ -494,7 +536,7 @@
   }
   function serializePaper(p) { return JSON.stringify(normalizePaper(p)); }
   function FIELD_KEYS_ALL() {
-    return ["書類名", "現場名", "日付", "天気", "お客様", "自分の名前", "登録番号", "住所", "電話", "振込先", "備考", "合計", "10%対象", "消費税10%", "8%対象", "消費税8%", "税込合計", "既入金", "請求金額", "軽減の注記", "作業した人", "作業の記録", "有効期限", "支払期限", "支払条件"].concat(FIVE_ITEMS, PAPER_ITEM_KEYS);
+    return ["書類名", "現場名", "日付", "天気", "お客様", "自分の名前", "登録番号", "住所", "電話", "振込先", "備考", "合計", "10%対象", "消費税10%", "8%対象", "消費税8%", "税込合計", "既入金", "請求金額", "軽減の注記", "作業した人", "作業の記録", "有効期限", "支払期限", "支払条件", "領収金額", "但し書き", "印紙税"].concat(FIVE_ITEMS, PAPER_ITEM_KEYS);
   }
   function yenText(v) { return typeof v === "number" ? v.toLocaleString("ja-JP") : String(v == null ? "" : v); }
   // 印字する文字と位置(mm・ずれの補正込み)。品目の列は「行の間隔」ずつ下へ、決めた行数まで
@@ -512,7 +554,7 @@
         var v = data.fields[f.key];
         if (v === "" || v == null) return;
         if (/8%/.test(f.key) && v === 0 && (data.rates || []).indexOf(8) < 0) return;   // 軽減税率の品目がない時は 8% の欄に 0 を印字しない
-        out.push({key: f.key, text: yenText(v), x: f.x + p.dx, y: f.y + p.dy, size: size, align: /^(合計|10%対象|消費税10%|8%対象|消費税8%|税込合計|既入金|請求金額)$/.test(f.key) ? "right" : "left"});
+        out.push({key: f.key, text: yenText(v), x: f.x + p.dx, y: f.y + p.dy, size: size, align: /^(合計|10%対象|消費税10%|8%対象|消費税8%|税込合計|既入金|請求金額|領収金額|印紙税)$/.test(f.key) ? "right" : "left"});
       }
     });
     if (n > p.rows && p.fields.some(function (f) { return PAPER_ITEM_KEYS.indexOf(f.key) >= 0; })) warn.push("品目が " + n + " 件ありますが、用紙の品目の行は " + p.rows + " 行です。" + (n - p.rows) + " 件は印字されません(行数を増やすか、別の紙にしてください)。");
@@ -520,7 +562,7 @@
   }
 
   var api = {VERSION: VERSION, MAX_ITEMS: MAX_ITEMS, parseLine: parseLine, parseMemo: parseMemo, parseQty: parseQty, parseYen: parseYen, qtyText: qtyText,
-    lineAmount: lineAmount, PCT_BASES: PCT_BASES, CATEGORIES: CATEGORIES, FIVE_ITEMS: FIVE_ITEMS, FIVE_MODES: FIVE_MODES, breakdown: breakdown, breakdownText: breakdownText, breakdownNotices: breakdownNotices, makeReport: makeReport, makeEstimate: makeEstimate, makeInvoice: makeInvoice, parseTerms: parseTerms, termsLabel: termsLabel, dueDate: dueDate, TERMS: TERMS, totalsByRate: totalsByRate, fromMemo: fromMemo, fromSpeech: fromSpeech, kanjiToInt: kanjiToInt,
+    lineAmount: lineAmount, PCT_BASES: PCT_BASES, CATEGORIES: CATEGORIES, FIVE_ITEMS: FIVE_ITEMS, FIVE_MODES: FIVE_MODES, breakdown: breakdown, breakdownText: breakdownText, breakdownNotices: breakdownNotices, makeReport: makeReport, makeEstimate: makeEstimate, makeInvoice: makeInvoice, makeReceipt: makeReceipt, stampDuty: stampDuty, parseTerms: parseTerms, termsLabel: termsLabel, dueDate: dueDate, TERMS: TERMS, totalsByRate: totalsByRate, fromMemo: fromMemo, fromSpeech: fromSpeech, kanjiToInt: kanjiToInt,
     COLUMNS: COLUMNS, COLUMNS_REQUIRED: COLUMNS_REQUIRED, defaultSettings: defaultSettings, normalizeSettings: normalizeSettings, migrateCompany: migrateCompany, exportSettings: exportSettings, importSettings: importSettings,
     KIND_TITLE: KIND_TITLE, docData: docData, dateJa: dateJa, PAPERS: PAPERS, PAPER_ITEM_KEYS: PAPER_ITEM_KEYS, PAPER_FIELD_KEYS: FIELD_KEYS_ALL(), defaultPaper: defaultPaper, normalizePaper: normalizePaper, serializePaper: serializePaper, paperTexts: paperTexts};
   if (typeof module !== "undefined" && module.exports) module.exports = api; else root.Genba = api;
