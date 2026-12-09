@@ -544,11 +544,66 @@ t("0.11.0 請求書にお支払期限・設定に保存・書き出し・差し�
   assert.equal(G.defaultSettings().pay_terms, "");
   assert.equal(G.importSettings(G.exportSettings({ pay_terms: "days:30" }, null)).settings.pay_terms, "days:30");
   assert.ok(G.PAPER_FIELD_KEYS.includes("支払期限") && G.PAPER_FIELD_KEYS.includes("支払条件"));
-  assert.equal(G.VERSION, "0.11.0");
 });
 t("0.11.0 書類の差し込みの名前はすべて Excel のひな形の「知っている名前」にある(前の版は {{税込合計}} などを知らない名前と表示していた)", () => {
   const X = require("../xlsx_fill.js");
   const out = G.fromMemo({ site: "s", date: "2026-12-08", memo: "クロス 1㎡ @1000" }, ISSUER, {});
   Object.keys(G.docData(out, {}, "invoice").fields).forEach((k) => assert.ok(X.FIELD_KEYS.includes(k), k));
+});
+t("0.12.0 収入印紙の目安(印紙税 第17号の1文書・国税庁 No.7105 の表どおり)", () => {
+  assert.deepEqual(G.stampDuty(49999), { needed: false, amount: 0, known: true });
+  assert.equal(G.stampDuty(50000).amount, 200); assert.equal(G.stampDuty(1000000).amount, 200);
+  assert.equal(G.stampDuty(1000001).amount, 400); assert.equal(G.stampDuty(2000000).amount, 400);
+  assert.equal(G.stampDuty(2000001).amount, 600); assert.equal(G.stampDuty(3000001).amount, 1000);
+  assert.equal(G.stampDuty(5000001).amount, 2000); assert.equal(G.stampDuty(10000000).amount, 2000);
+  const big = G.stampDuty(10000001); assert.equal(big.needed, true); assert.equal(big.known, false); assert.equal(big.amount, null);   // 表を持たない額は作らない
+  assert.equal(G.stampDuty(NaN).needed, false); assert.equal(G.stampDuty(-1).needed, false);
+});
+t("0.12.0 領収書: 請求の金額をそのまま流す・登録番号があれば税抜の額で印紙を見る(No.7124)", () => {
+  // 税抜 50,000円 + 消費税 5,000円 = 55,000円。登録番号あり → 記載金額は税抜 50,000円 → 200円
+  const out = G.fromMemo({ site: "山田様邸", date: "2026-12-09", memo: "クロス張替え 50㎡ @1000" }, ISSUER, { buyer: "山田" });
+  const rc = out.receipt;
+  assert.equal(rc.kind, "receipt"); assert.equal(rc.amount, 55000); assert.equal(rc.amount, out.invoice.grand_total);
+  assert.equal(rc.date, "2026-12-09"); assert.equal(rc.proviso, "山田様邸 工事代金として");
+  assert.equal(rc.tax_shown, true); assert.equal(rc.stamp_base, 50000); assert.equal(rc.stamp.amount, 200);
+  assert.deepEqual(rc.by_rate, [{ rate: 10, amount: 50000, tax: 5000 }]);
+  // 税抜 45,000円(税込 49,500円)→ 5万円未満で印紙なし
+  const small = G.fromMemo({ site: "s", date: "2026-12-09", memo: "クロス 45㎡ @1000" }, ISSUER, {}).receipt;
+  assert.equal(small.stamp.needed, false); assert.ok(small.notes.some((m) => m.includes("5万円未満")));
+  // 税抜 46,000円・税込 50,600円: 登録番号なし(免税事業者)は税込で見る → 200円
+  const noReg = G.fromMemo({ site: "s", date: "2026-12-09", memo: "クロス 46㎡ @1000" }, { name: "田中", registration_number: "" }, {}).receipt;
+  assert.equal(noReg.tax_shown, false); assert.equal(noReg.stamp_base, 50600); assert.equal(noReg.stamp.amount, 200);
+  assert.ok(noReg.notes.some((m) => m.includes("No.7124")));
+  const reg = G.fromMemo({ site: "s", date: "2026-12-09", memo: "クロス 46㎡ @1000" }, ISSUER, {}).receipt;
+  assert.equal(reg.stamp.needed, false);                                                // 同じ額でも登録番号があり税を分けて書けば税抜 46,000円
+});
+t("0.12.0 領収書: 着手金を差し引いた残り・日付と但し書き・壊れた入力", () => {
+  const out = G.fromMemo({ site: "s", date: "2026-12-09", memo: "クロス張替え 100㎡ @1200\n着手金 30000円" }, ISSUER, { receipt_date: "2026-12-20", proviso: "内装工事代金として" });
+  const rc = out.receipt;
+  assert.equal(rc.amount, out.invoice.balance_due); assert.equal(rc.amount, 132000 - 30000);
+  assert.deepEqual(rc.by_rate, []); assert.equal(rc.tax_shown, false);                  // 残りは税率ごとに分けられないので書かない
+  assert.equal(rc.stamp_base, 102000); assert.equal(rc.stamp.amount, 200);
+  assert.equal(rc.date, "2026-12-20"); assert.equal(rc.proviso, "内装工事代金として");
+  assert.ok(rc.notes.some((m) => m.includes("差し引いた残り")));
+  assert.throws(() => G.fromMemo({ site: "s", date: "2026-12-09", memo: "a 1式 @1000" }, ISSUER, { receipt_date: "2026-02-30" }), /領収書の日付/);
+  const long = G.fromMemo({ site: "s", date: "2026-12-09", memo: "a 1式 @1000" }, ISSUER, { proviso: "あ".repeat(200) }).receipt;
+  assert.equal(long.proviso.length, 60);
+  const huge = G.fromMemo({ site: "s", date: "2026-12-09", memo: "大規模改修 1式 @20000000" }, ISSUER, {}).receipt;
+  assert.equal(huge.stamp.known, false); assert.ok(huge.notes.some((m) => m.includes("No.7141")));
+});
+t("0.12.0 領収書の差し込み(Excel・紙)。請求書・見積には入れない。知らない名前にならない", () => {
+  const X = require("../xlsx_fill.js");
+  const out = G.fromMemo({ site: "山田様邸", date: "2026-12-09", memo: "クロス張替え 50㎡ @1000" }, ISSUER, { buyer: "山田", receipt_date: "2026-12-15" });
+  const f = G.docData(out, {}, "receipt").fields;
+  assert.equal(f.書類名, "領収書"); assert.equal(f.領収金額, 55000); assert.equal(f.但し書き, "但し 山田様邸 工事代金として");
+  assert.equal(f.印紙税, 200); assert.equal(f.日付, "2026年12月15日"); assert.equal(f["10%対象"], 50000);
+  ["invoice", "estimate", "report"].forEach((k) => { const g = G.docData(out, {}, k).fields; assert.equal(g.領収金額, ""); assert.equal(g.印紙税, ""); });
+  Object.keys(f).forEach((k) => assert.ok(X.FIELD_KEYS.includes(k), k));
+  assert.equal(G.normalizePaper({ kind: "receipt" }).kind, "receipt");
+  const part = G.fromMemo({ site: "s", date: "2026-12-09", memo: "クロス 100㎡ @1200\n着手金 30000円" }, ISSUER, {});
+  assert.equal(G.docData(part, {}, "receipt").fields["10%対象"], "");                  // 残りの領収書に税率ごとの欄は入れない
+  const pt = G.paperTexts({ kind: "receipt", fields: [{ key: "領収金額", x: 100, y: 50 }, { key: "印紙税", x: 10, y: 10 }] }, G.docData(out, {}, "receipt"));
+  assert.equal(pt.texts[0].text, "55,000"); assert.equal(pt.texts[0].align, "right");
+  assert.equal(G.VERSION, "0.12.0");
 });
 console.log(`genba tests ok: ${n}`);
