@@ -20,6 +20,7 @@ textarea{min-height:9em}.row{display:flex;gap:8px;flex-wrap:wrap}.row>label{flex
 button{font:inherit;padding:8px 16px;border:1px solid var(--accent);background:var(--accent);color:#fff;border-radius:4px;cursor:pointer;margin:4px 4px 4px 0}
 button.sub{background:transparent;color:var(--accent)}
 .box{background:var(--soft);padding:10px 12px;border-radius:6px;margin:10px 0}.small{font-size:.85rem;overflow-wrap:anywhere}
+.stamp{width:22mm;height:26mm;border:1px dashed var(--line);display:flex;align-items:center;justify-content:center;font-size:12px;color:#888;margin:8px 0 8px auto}.rc-amount{font-size:1.4em;border-bottom:2px solid var(--accent-doc,#1f5fa8);padding-bottom:4px}
 table{border-collapse:collapse;width:100%;margin:6px 0}th,td{border:1px solid var(--line);padding:4px 6px;text-align:left}td.n{text-align:right;white-space:nowrap}
 .ng{background:var(--ng)}.ok{background:var(--ok)}.warn{background:var(--warn)}
 .doc{border:1px solid var(--line);padding:12px;border-radius:6px;margin:12px 0}
@@ -50,7 +51,7 @@ ul.cols li span{flex:1}ul.cols input{width:auto}ul.cols button{margin:2px 0;padd
 .pf small{display:block;color:#7a8595;font-size:.75em}
 #paper-sel{min-height:2.2em}
 #paper-print{display:none}
-@media print{.noprint,details.panel{display:none!important}body.p-report .doc:not(#d-report),body.p-estimate .doc:not(#d-estimate),body.p-invoice .doc:not(#d-invoice){display:none}.doc{border:none}
+@media print{.noprint,details.panel{display:none!important}body.p-report .doc:not(#d-report),body.p-estimate .doc:not(#d-estimate),body.p-invoice .doc:not(#d-invoice),body.p-receipt .doc:not(#d-receipt){display:none}.doc{border:none}
 body.p-paper{padding:0;margin:0;max-width:none;background:#fff}body.p-paper>*:not(#paper-print){display:none!important}
 body.p-paper #paper-print{display:block;position:relative;overflow:hidden;color:#000}#paper-print span{position:absolute;white-space:nowrap;line-height:1;font-family:'Hiragino Mincho ProN','Yu Mincho','MS Mincho',serif}
 #paper-print span.r{transform:translateX(-100%)}#paper-print i{position:absolute;border:0 solid #000}}
@@ -62,7 +63,7 @@ body.p-paper #paper-print{display:block;position:relative;overflow:hidden;color:
 
 <div class="box noprint" id="try">
 <b>はじめての方へ: まず見本で試せます</b>
-<p class="small" id="try-note">下の欄には見本が入っています(見本の名前・番号は架空です)。ボタンを1回押すと、日報・見積書・請求書ができます。できた書類は画像(PNG)で保存して人に見せられます。</p>
+<p class="small" id="try-note">下の欄には見本が入っています(見本の名前・番号は架空です)。ボタンを1回押すと、日報・見積書・請求書(と領収書)ができます。できた書類は画像(PNG)で保存して人に見せられます。</p>
 <button id="try-make">見本で3つの書類を作る</button>
 <p class="small">自分の現場で使うときは「入力を消す」を押してから書き直してください。</p>
 </div>
@@ -79,6 +80,7 @@ body.p-paper #paper-print{display:block;position:relative;overflow:hidden;color:
 
 <h2>2. 請求先と自分</h2>
 <div class="row"><label>お客様(請求先) <input id="buyer" placeholder="例: 山田 太郎 様"></label><label>端数処理 <select id="rounding"><option value="floor">切捨て</option><option value="half_up">四捨五入</option><option value="ceil">切上げ</option></select></label><label title="公共工事の見積内訳書で、書いていない項目(労務費・材料費・法定福利費・安全衛生経費・建退共掛金)の書き方。出す先の決まりに合わせて選ぶ">内訳で書いていない項目 <select id="five_items"><option value="">出さない</option><option value="zero">0円と書く</option><option value="fuka">計上不可と書く</option></select></label></div>
+<div class="row"><label title="お金を受け取った日。空なら請求書の日付">領収書の日付(受け取った日) <input id="rc_date" type="date"></label><label title="空なら「現場名 工事代金として」">領収書の但し書き <input id="proviso" placeholder="例: 山田様邸 2階 内装工事代金として"></label></div>
 <div class="row"><label>自分の屋号・名前 <input id="issuer"></label><label>登録番号(T+13桁) <input id="regno" placeholder="T0000000000000"></label></div>
 <p><button id="make">3つの書類を作る</button> <button class="sub" id="sample">見本を入れる</button> <button class="sub" id="clear">入力を消す</button></p>
 <div id="msg"></div>
@@ -110,17 +112,17 @@ body.p-paper #paper-print{display:block;position:relative;overflow:hidden;color:
 <p class="small">品目の表は、1行目のセルに <code>{{品名}}</code> <code>{{数量}}</code> <code>{{単位}}</code> <code>{{単価}}</code> <code>{{金額}}</code> <code>{{税率}}</code> を書きます。品目の数だけ下へ行を増やします(下の合計などは下へずれます)。</p>
 <p><button class="sub" id="tpl-sample-dl" type="button">ひな形の見本.xlsx を保存</button> <button class="sub" id="tpl-sample-use" type="button">見本をひな形にして試す</button></p>
 <p style="margin:.4em 0">ひな形のファイル(.xlsx)<br><label class="filebtn">.xlsx を選ぶ<input id="tpl-file" class="vh" type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"></label></p>
-<label>作る書類 <select id="tpl-kind"><option value="invoice">請求書</option><option value="estimate">御見積書</option><option value="report">作業日報</option></select></label>
+<label>作る書類 <select id="tpl-kind"><option value="invoice">請求書</option><option value="estimate">御見積書</option><option value="report">作業日報</option><option value="receipt">領収書</option></select></label>
 <div id="tpl-info" class="small">まだひな形を選んでいません。</div>
 <p><button id="tpl-fill" type="button">ひな形に入れて保存(.xlsx)</button></p>
 <div id="tpl-msg"></div>
-<p class="small">使える差し込み: 書類名・現場名・日付・天気・お客様・自分の名前・登録番号・住所・電話・振込先・備考・合計(税抜)・10%対象・消費税10%・8%対象・消費税8%・税込合計・既入金(着手金など受け取り済み)・請求金額(税込。請求書では受け取り済みを引いた今回のご請求額)・軽減の注記・作業した人・作業の記録・有効期限・支払期限(例: 2027年1月31日。自社の設定のお支払いの条件から)・支払条件(例: 月末締め翌月末払い)/品目の行: No・品名・数量・単位・単価・金額・税率・区分。金額は数のセルとして入るので、ひな形の表示形式(¥・桁区切り)がそのまま使えます。</p>
+<p class="small">使える差し込み: 書類名・現場名・日付・天気・お客様・自分の名前・登録番号・住所・電話・振込先・備考・合計(税抜)・10%対象・消費税10%・8%対象・消費税8%・税込合計・既入金(着手金など受け取り済み)・請求金額(税込。請求書では受け取り済みを引いた今回のご請求額)・軽減の注記・作業した人・作業の記録・有効期限・支払期限(例: 2027年1月31日。自社の設定のお支払いの条件から)・支払条件(例: 月末締め翌月末払い)・領収金額・但し書き・印紙税(領収書の時だけ。印紙税は目安の額)/品目の行: No・品名・数量・単位・単価・金額・税率・区分。金額は数のセルとして入るので、ひな形の表示形式(¥・桁区切り)がそのまま使えます。</p>
 </details>
 
 <details class="panel noprint" id="paper-box">
 <summary>紙の用紙(手書き用の伝票)に印字する</summary>
 <p class="small">お手持ちの紙の用紙を真上から撮った写真かスキャンを選び、入れたい欄の名前を写真の上の位置まで指で動かします。印刷すると、決めた位置に文字だけが出ます(写真は画面で位置を合わせるためだけで、印刷されません・保存もしません)。用紙をプリンターに入れて印刷してください。</p>
-<div class="row3"><label>用紙 <select id="paper-size"><option value="A4">A4(210×297mm)</option><option value="B5">B5(182×257mm)</option></select></label><label>書類 <select id="paper-kind"><option value="invoice">請求書</option><option value="estimate">御見積書</option><option value="report">作業日報</option></select></label></div>
+<div class="row3"><label>用紙 <select id="paper-size"><option value="A4">A4(210×297mm)</option><option value="B5">B5(182×257mm)</option></select></label><label>書類 <select id="paper-kind"><option value="invoice">請求書</option><option value="estimate">御見積書</option><option value="report">作業日報</option><option value="receipt">領収書</option></select></label></div>
 <p style="margin:.4em 0">用紙の写真・スキャン(四隅を用紙の端に合わせて切ったもの)<br><label class="filebtn">写真を選ぶ<input id="paper-img" class="vh" type="file" accept="image/*"></label> <span class="filename" id="paper-img-name"></span></p>
 <div class="row"><label style="flex:2 1 160px">入れる欄 <select id="paper-key"></select></label><label style="flex:1 1 90px;align-self:flex-end"><button id="paper-add" type="button" style="width:100%">欄を置く</button></label></div>
 <div id="paper-stage"><div class="empty" id="paper-empty">ここに用紙の写真が出ます。「欄を置く」で置いた欄は指で動かせます。</div></div>
@@ -724,7 +726,7 @@ body.p-paper #paper-print{display:block;position:relative;overflow:hidden;color:
    通信しない・標準の部品だけ。請求書の検査は jp-invoice-check と同じ決まり(JPInvoice)を使う。MIT・nexus-tools */
 (function (root) {
   "use strict";
-  var VERSION = "0.11.0";
+  var VERSION = "0.12.0";
   var MAX_ITEMS = 300;              // 1つの書類の品目の上限(大きすぎる入力で固まらないため)
   var MAX_YEN = 100000000000;       // 1行の金額の上限 1,000億円(打ち間違いを止める)
   var J = root.JPInvoice || (typeof require === "function" ? require("./jpinvoice_core.js") : null);
@@ -1038,6 +1040,44 @@ body.p-paper #paper-print{display:block;position:relative;overflow:hidden;color:
   }
 
 
+  // ---- 0.12.0 領収書(お金を受け取った時に渡す)。請求書の「今回のご請求金額」をそのまま流す(打ち直さない) ----
+  // 収入印紙の目安: 印紙税 第17号の1文書(売上代金に係る金銭の受取書)の税額(国税庁 タックスアンサー No.7105)。
+  // 受取金額 5万円未満は非課税。消費税額等が区分記載されていれば、その額は記載金額に含めない(No.7124。第1号・第2号・第17号文書に限る。
+  // 免税事業者はこの扱いが無い)。1,000万円を超える額は表を持たず「国税庁の表で確かめる」と出す(作った値を出さない)。
+  // このアプリは印紙を貼るかを判断しない(営業に関しない受取書・電子で渡す場合などの扱いは使う人が確かめる)
+  var STAMP_TABLE = [[1000000, 200], [2000000, 400], [3000000, 600], [5000000, 1000], [10000000, 2000]];
+  function stampDuty(base) {
+    base = Number(base);
+    if (!isFinite(base) || base < 0) return {needed: false, amount: 0, known: true};
+    if (base < 50000) return {needed: false, amount: 0, known: true};
+    for (var i = 0; i < STAMP_TABLE.length; i++) if (base <= STAMP_TABLE[i][0]) return {needed: true, amount: STAMP_TABLE[i][1], known: true};
+    return {needed: true, amount: null, known: false};
+  }
+  var REGNO_RE = /^T\d{13}$/;
+  function makeReceipt(invOut, opts) {
+    opts = opts || {};
+    var inv = invOut.invoice, amount = invOut.balance_due == null ? invOut.grand_total : invOut.balance_due;
+    var date = nfkc(opts.date || inv.date).trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || isNaN(Date.parse(date + "T00:00:00Z")) || new Date(date + "T00:00:00Z").toISOString().slice(0, 10) !== date) throw err("領収書の日付は 2026-12-09 の形で、暦にある日を入れてください。");
+    var proviso = nfkc(opts.proviso).trim().slice(0, 60) || (invOut.site + " 工事代金として");
+    var registered = REGNO_RE.test(inv.issuer.registration_number || "");
+    // 税率ごとの内訳を書けるのは、請求の全額を受け取った時だけ(着手金などを差し引いた残りは、税率ごとに分けられないので書かない)
+    var full = !invOut.paid_total;
+    var byRate = full ? inv.totals.map(function (t) { return {rate: t.rate, amount: t.amount, tax: t.tax}; }) : [];
+    var taxShown = full && registered;
+    var base = taxShown ? byRate.reduce(function (s, t) { return s + t.amount; }, 0) : amount;
+    var st = stampDuty(base), notes = [];
+    if (!amount) notes.push("受け取る金額が0円です。領収書の金額を確かめてください。");
+    if (!full) notes.push("着手金など受け取り済みのお金を差し引いた残り(" + amount.toLocaleString("ja-JP") + "円)の領収書です。税率ごとの内訳は書いていません。受け取り済みのお金の領収書は、受け取った時に別に出してください。");
+    if (st.needed && st.known) notes.push("収入印紙の目安: 記載金額 " + base.toLocaleString("ja-JP") + "円" + (taxShown ? "(税率ごとの消費税を分けて書いているので税抜の額)" : "(税込の額)") + " → " + st.amount.toLocaleString("ja-JP") + "円の印紙(印紙税 第17号の1文書・国税庁 No.7105)。紙で渡す時は、印紙を貼って消印をしてください。");
+    else if (st.needed) notes.push("記載金額が1,000万円を超えています。収入印紙の額は国税庁の印紙税額一覧表(No.7141)で確かめてください。");
+    else notes.push("記載金額 " + base.toLocaleString("ja-JP") + "円" + (taxShown ? "(税抜)" : "(税込)") + " は5万円未満なので、印紙税はかかりません(国税庁 No.7105)。");
+    if (!registered && amount >= 50000) notes.push("登録番号が無い(免税事業者の)時は、消費税を分けて書いても記載金額は税込の額です(国税庁 No.7124)。");
+    notes.push("印紙を貼るかの最後の判断は使う人です(営業に関しない受取書は非課税など、例外があります)。このアプリは判断しません。");
+    return {kind: "receipt", site: invOut.site, date: date, buyer: inv.buyer.name, issuer: inv.issuer, amount: amount, proviso: proviso,
+      by_rate: byRate, tax_shown: taxShown, stamp_base: base, stamp: st, notes: notes};
+  }
+
   // ---- 話した文を行に分ける(0.5.0・戦略 0h「話すだけで日報・見積」) ----
   // スマホのキーボードの音声入力で話すと「クロス張り替え12.5平米単価1200円次養生一式8000円」のように
   // 1続きの文になる。それを「1行に1つ」のメモに直す。このページ自体は音声を扱わない(声は OS のキーボードが文字にする)。
@@ -1100,7 +1140,7 @@ body.p-paper #paper-print{display:block;position:relative;overflow:hidden;color:
   // メモ1つから3つの書類をまとめて作る(画面とテストの入口)
   function fromMemo(input, issuer, opts) {
     var r = makeReport(input), e = makeEstimate(r, opts), i = makeInvoice(e, issuer, opts);
-    return {report: r, estimate: e, invoice: i};
+    return {report: r, estimate: e, invoice: i, receipt: makeReceipt(i, {date: (opts || {}).receipt_date, proviso: (opts || {}).proviso})};
   }
 
   // ---- 0.6.0 自社の設定(屋号・住所・電話・登録番号・振込先・ロゴ・印影・下の一言・色・品目の表の列の順) ----
@@ -1159,16 +1199,16 @@ body.p-paper #paper-print{display:block;position:relative;overflow:hidden;color:
   }
 
   // ---- 0.6.0 書類の中身を差し込み用の値にする(Excel のひな形と紙の用紙で同じものを使う) ----
-  var KIND_TITLE = {report: "作業日報", estimate: "御見積書", invoice: "請求書"};
+  var KIND_TITLE = {report: "作業日報", estimate: "御見積書", invoice: "請求書", receipt: "領収書"};
   function honorific(n) { n = String(n || "").trim(); return !n ? "" : (/(様|御中|殿)$/.test(n) ? n : n + " 様"); }
   function dateJa(d) { var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(d || ""); return m ? m[1] + "年" + (+m[2]) + "月" + (+m[3]) + "日" : String(d || ""); }
   function docData(out, settings, kind) {
-    var s = normalizeSettings(settings), r = out.report, e = out.estimate, iv = out.invoice, inv = iv.invoice, by = {};
+    var s = normalizeSettings(settings), r = out.report, e = out.estimate, iv = out.invoice, inv = iv.invoice, by = {}, rc = out.receipt || null;
     kind = KIND_TITLE[kind] ? kind : "invoice";
     e.totals.forEach(function (t) { by[t.rate] = t; });
     var reduced = e.items.some(function (it) { return it.reduced; });
     var fields = {
-      "書類名": KIND_TITLE[kind], "現場名": r.site, "日付": dateJa(kind === "report" ? r.date : inv.date), "天気": r.weather,
+      "書類名": KIND_TITLE[kind], "現場名": r.site, "日付": dateJa(kind === "report" ? r.date : kind === "receipt" && rc ? rc.date : inv.date), "天気": r.weather,
       "お客様": honorific(inv.buyer.name), "自分の名前": inv.issuer.name, "登録番号": inv.issuer.registration_number,
       "住所": s.address, "電話": s.phone, "振込先": kind === "invoice" ? s.bank : "", "備考": s.footer,
       "合計": e.totals.reduce(function (a, t) { return a + t.amount; }, 0),
@@ -1178,8 +1218,12 @@ body.p-paper #paper-print{display:block;position:relative;overflow:hidden;color:
       "税込合計": iv.grand_total, "既入金": kind === "invoice" && iv.paid_total ? iv.paid_total : "", "軽減の注記": reduced ? "※は軽減税率(8%)の対象です。" : "",
       "作業した人": r.workers.map(function (w) { return w.name + " " + qtyText(w.hours100) + "時間"; }).join("、"),
       "作業の記録": r.notes.join("、"), "有効期限": kind === "estimate" ? "発行から" + e.valid_days + "日" : "",
-      "支払期限": kind === "invoice" && iv.due_date ? dateJa(iv.due_date) : "", "支払条件": kind === "invoice" ? (iv.pay_terms_label || "") : ""
+      "支払期限": kind === "invoice" && iv.due_date ? dateJa(iv.due_date) : "", "支払条件": kind === "invoice" ? (iv.pay_terms_label || "") : "",
+      "領収金額": kind === "receipt" && rc ? rc.amount : "", "但し書き": kind === "receipt" && rc ? "但し " + rc.proviso : "",
+      "印紙税": kind === "receipt" && rc && rc.stamp.needed && rc.stamp.known ? rc.stamp.amount : ""
     };
+    // 0.12.0: 全額を受け取っていない領収書には税率ごとの欄を入れない(分けられないため)
+    if (kind === "receipt" && rc && !rc.by_rate.length) ["10%対象", "消費税10%", "8%対象", "消費税8%"].forEach(function (k) { fields[k] = ""; });
     // 0.7.0: 見積内訳書の5項目(Excel のひな形の {{労務費}} など・紙の用紙)。書いていない項目は空、0円・計上不可を選んだ時はその書き方
     FIVE_ITEMS.forEach(function (k) {
       var b = (e.breakdown || []).filter(function (x) { return x.category === k; })[0];
@@ -1216,7 +1260,7 @@ body.p-paper #paper-print{display:block;position:relative;overflow:hidden;color:
   }
   function serializePaper(p) { return JSON.stringify(normalizePaper(p)); }
   function FIELD_KEYS_ALL() {
-    return ["書類名", "現場名", "日付", "天気", "お客様", "自分の名前", "登録番号", "住所", "電話", "振込先", "備考", "合計", "10%対象", "消費税10%", "8%対象", "消費税8%", "税込合計", "既入金", "請求金額", "軽減の注記", "作業した人", "作業の記録", "有効期限", "支払期限", "支払条件"].concat(FIVE_ITEMS, PAPER_ITEM_KEYS);
+    return ["書類名", "現場名", "日付", "天気", "お客様", "自分の名前", "登録番号", "住所", "電話", "振込先", "備考", "合計", "10%対象", "消費税10%", "8%対象", "消費税8%", "税込合計", "既入金", "請求金額", "軽減の注記", "作業した人", "作業の記録", "有効期限", "支払期限", "支払条件", "領収金額", "但し書き", "印紙税"].concat(FIVE_ITEMS, PAPER_ITEM_KEYS);
   }
   function yenText(v) { return typeof v === "number" ? v.toLocaleString("ja-JP") : String(v == null ? "" : v); }
   // 印字する文字と位置(mm・ずれの補正込み)。品目の列は「行の間隔」ずつ下へ、決めた行数まで
@@ -1234,7 +1278,7 @@ body.p-paper #paper-print{display:block;position:relative;overflow:hidden;color:
         var v = data.fields[f.key];
         if (v === "" || v == null) return;
         if (/8%/.test(f.key) && v === 0 && (data.rates || []).indexOf(8) < 0) return;   // 軽減税率の品目がない時は 8% の欄に 0 を印字しない
-        out.push({key: f.key, text: yenText(v), x: f.x + p.dx, y: f.y + p.dy, size: size, align: /^(合計|10%対象|消費税10%|8%対象|消費税8%|税込合計|既入金|請求金額)$/.test(f.key) ? "right" : "left"});
+        out.push({key: f.key, text: yenText(v), x: f.x + p.dx, y: f.y + p.dy, size: size, align: /^(合計|10%対象|消費税10%|8%対象|消費税8%|税込合計|既入金|請求金額|領収金額|印紙税)$/.test(f.key) ? "right" : "left"});
       }
     });
     if (n > p.rows && p.fields.some(function (f) { return PAPER_ITEM_KEYS.indexOf(f.key) >= 0; })) warn.push("品目が " + n + " 件ありますが、用紙の品目の行は " + p.rows + " 行です。" + (n - p.rows) + " 件は印字されません(行数を増やすか、別の紙にしてください)。");
@@ -1242,7 +1286,7 @@ body.p-paper #paper-print{display:block;position:relative;overflow:hidden;color:
   }
 
   var api = {VERSION: VERSION, MAX_ITEMS: MAX_ITEMS, parseLine: parseLine, parseMemo: parseMemo, parseQty: parseQty, parseYen: parseYen, qtyText: qtyText,
-    lineAmount: lineAmount, PCT_BASES: PCT_BASES, CATEGORIES: CATEGORIES, FIVE_ITEMS: FIVE_ITEMS, FIVE_MODES: FIVE_MODES, breakdown: breakdown, breakdownText: breakdownText, breakdownNotices: breakdownNotices, makeReport: makeReport, makeEstimate: makeEstimate, makeInvoice: makeInvoice, parseTerms: parseTerms, termsLabel: termsLabel, dueDate: dueDate, TERMS: TERMS, totalsByRate: totalsByRate, fromMemo: fromMemo, fromSpeech: fromSpeech, kanjiToInt: kanjiToInt,
+    lineAmount: lineAmount, PCT_BASES: PCT_BASES, CATEGORIES: CATEGORIES, FIVE_ITEMS: FIVE_ITEMS, FIVE_MODES: FIVE_MODES, breakdown: breakdown, breakdownText: breakdownText, breakdownNotices: breakdownNotices, makeReport: makeReport, makeEstimate: makeEstimate, makeInvoice: makeInvoice, makeReceipt: makeReceipt, stampDuty: stampDuty, parseTerms: parseTerms, termsLabel: termsLabel, dueDate: dueDate, TERMS: TERMS, totalsByRate: totalsByRate, fromMemo: fromMemo, fromSpeech: fromSpeech, kanjiToInt: kanjiToInt,
     COLUMNS: COLUMNS, COLUMNS_REQUIRED: COLUMNS_REQUIRED, defaultSettings: defaultSettings, normalizeSettings: normalizeSettings, migrateCompany: migrateCompany, exportSettings: exportSettings, importSettings: importSettings,
     KIND_TITLE: KIND_TITLE, docData: docData, dateJa: dateJa, PAPERS: PAPERS, PAPER_ITEM_KEYS: PAPER_ITEM_KEYS, PAPER_FIELD_KEYS: FIELD_KEYS_ALL(), defaultPaper: defaultPaper, normalizePaper: normalizePaper, serializePaper: serializePaper, paperTexts: paperTexts};
   if (typeof module !== "undefined" && module.exports) module.exports = api; else root.Genba = api;
@@ -1832,7 +1876,7 @@ body.p-paper #paper-print{display:block;position:relative;overflow:hidden;color:
   // names = scan の names。rates = 品目にある税率(例 [10, 8])。足りない物を日本語で返す(止めない。日報・見積では呼ばない)
   // 国税庁「適格請求書等保存方式の概要」の記載事項: ①発行者の名前と登録番号 ②取引の日 ③取引の内容(軽減税率の対象ならその旨)
   // ④税率ごとに分けた合計と税率 ⑤税率ごとの消費税額 ⑥受け取る人の名前
-  var FIELD_KEYS = ["書類名", "現場名", "日付", "天気", "お客様", "自分の名前", "登録番号", "住所", "電話", "振込先", "備考", "合計", "10%対象", "消費税10%", "8%対象", "消費税8%", "税込合計", "既入金", "請求金額", "軽減の注記", "作業した人", "作業の記録", "有効期限", "支払期限", "支払条件", "労務費", "材料費", "法定福利費", "安全衛生経費", "建退共掛金"];
+  var FIELD_KEYS = ["書類名", "現場名", "日付", "天気", "お客様", "自分の名前", "登録番号", "住所", "電話", "振込先", "備考", "合計", "10%対象", "消費税10%", "8%対象", "消費税8%", "税込合計", "既入金", "請求金額", "軽減の注記", "作業した人", "作業の記録", "有効期限", "支払期限", "支払条件", "領収金額", "但し書き", "印紙税", "労務費", "材料費", "法定福利費", "安全衛生経費", "建退共掛金"];
   function invoiceMissing(names, rates, opts) {
     var norm = (opts && opts.normalize) || defaultNorm, has = {};
     (names || []).forEach(function (n) { has[norm(n)] = true; });
@@ -1952,7 +1996,7 @@ body.p-paper #paper-print{display:block;position:relative;overflow:hidden;color:
   function readStore(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
   function writeStore(k, v) { try { if (v == null) localStorage.removeItem(k); else localStorage.setItem(k, v); return true; } catch (e) { return false; } }
   var $ = function (id) { return document.getElementById(id); };
-  var F = ["site", "date", "weather", "workers", "memo", "buyer", "rounding", "five_items", "issuer", "regno"];
+  var F = ["site", "date", "weather", "workers", "memo", "buyer", "rounding", "five_items", "issuer", "regno", "rc_date", "proviso"];
   $("ver").textContent = G.VERSION;
   function yen(n) { return n.toLocaleString("ja-JP") + "円"; }
   function esc(s) { return J.esc(s); }
@@ -1988,7 +2032,7 @@ body.p-paper #paper-print{display:block;position:relative;overflow:hidden;color:
     if (settings.address) lines.push("<div>" + esc(settings.address) + "</div>");
     if (settings.phone) lines.push("<div>電話 " + esc(settings.phone) + "</div>");
     if (kind === "invoice") lines.push("<div>登録番号 <span class='nw'>" + esc(reg || "(なし)") + "</span></div>");
-    else if (kind === "estimate" && reg) lines.push("<div>登録番号 <span class='nw'>" + esc(reg) + "</span></div>");
+    else if ((kind === "estimate" || kind === "receipt") && reg) lines.push("<div>登録番号 <span class='nw'>" + esc(reg) + "</span></div>");
     if (!name && kind !== "invoice" && !settings.logo && !settings.seal && lines.length === 1) return "";
     return "<div class='dochead'>" + (settings.logo ? "<img class='logo' src='" + settings.logo + "' alt='ロゴ'>" : "<span></span>") +
       "<div class='me" + (settings.seal ? " has-seal" : "") + "'>" + lines.join("") + (settings.seal ? "<img class='seal' src='" + settings.seal + "' alt='印影'>" : "") + "</div></div>";
@@ -2050,13 +2094,25 @@ body.p-paper #paper-print{display:block;position:relative;overflow:hidden;color:
     h.push("<div class='box noprint " + cls + "'><b>適格請求書の検査: " + (c.ok ? "記載事項はそろっています" : "直すところがあります") + "</b><ul>" +
       c.errors.concat(c.warnings).map(function (m) { return "<li><code>" + esc(m.code) + "</code> " + esc(m.message_ja) + "</li>"; }).join("") + "</ul></div>");
     h.push("<p class='noprint'><button class='sub' data-print='invoice'>請求書を印刷・PDF</button> <button class='sub' data-png='invoice'>請求書を画像で保存</button></p></div>");
+
+    // 0.12.0 領収書: 請求書の「今回のご請求金額」をそのまま流す。収入印紙は目安だけ(貼るかは使う人が決める)
+    var rc = out.receipt;
+    if (rc) {
+      h.push("<div class='doc' id='d-receipt'" + ac + "><h2>領収書</h2>" + docHead("receipt") + "<p>" + esc(honor(rc.buyer) || "(宛名なし)") + " / " + esc(G.dateJa(rc.date)) + "</p>");
+      h.push("<p class='rc-amount'><b>金額 " + yen(rc.amount) + "</b></p><p>但し " + esc(rc.proviso) + "<br>上記の金額を正に領収いたしました。</p>");
+      if (rc.by_rate.length) h.push("<table>" + totalsRows(rc.by_rate) + "</table><p class='small'>※は軽減税率対象</p>");
+      if (rc.stamp.needed) h.push("<div class='stamp'>収入印紙</div>");
+      h.push(docFoot());
+      h.push("<div class='box noprint " + (rc.stamp.needed ? "warn" : "ok") + "'><b>領収書のお知らせ(止めません)</b><ul>" + rc.notes.map(function (m) { return "<li>" + esc(m) + "</li>"; }).join("") + "</ul></div>");
+      h.push("<p class='noprint'><button class='sub' data-print='receipt'>領収書を印刷・PDF</button> <button class='sub' data-png='receipt'>領収書を画像で保存</button></p></div>");
+    }
     $("docs").innerHTML = h.join("\n");
   }
   function make() {
     $("msg").innerHTML = "";
     try {
       var out = G.fromMemo({site: $("site").value, date: $("date").value, weather: $("weather").value, memo: $("memo").value, workers: workers(), photos: photos.map(function (p) { return p.name; })},
-        {name: $("issuer").value, registration_number: $("regno").value}, {buyer: $("buyer").value, rounding: $("rounding").value, five_items: $("five_items").value, pay_terms: settings.pay_terms});
+        {name: $("issuer").value, registration_number: $("regno").value}, {buyer: $("buyer").value, rounding: $("rounding").value, five_items: $("five_items").value, pay_terms: settings.pay_terms, receipt_date: $("rc_date").value, proviso: $("proviso").value});
       lastOut = out;
       render(out);
       return true;
@@ -2147,7 +2203,7 @@ body.p-paper #paper-print{display:block;position:relative;overflow:hidden;color:
     });
     return cv;
   }
-  var PNG_NAME = {report: "日報", estimate: "見積書", invoice: "請求書"};
+  var PNG_NAME = {report: "日報", estimate: "見積書", invoice: "請求書", receipt: "領収書"};
   function savePng(k) {
     var el = $("d-" + k); if (!el) return;
     var cv = docToCanvas(el), name = PNG_NAME[k] + "_" + ($("date").value || "") + ".png";
