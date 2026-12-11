@@ -687,12 +687,12 @@ t("0.14.0 書類の台帳の CSV: Excel で開ける(BOM・CRLF)・並び順・�
   ], "2026-12-11 10:50").ledger;
   const r = G.ledgerCsv(lg);
   assert.equal(r.count, 3);
-  assert.ok(r.csv.startsWith("﻿書類,書類番号,日付,お客様,現場名,合計(税込),既入金,請求・領収の金額,支払期限,最後に作った日時\r\n"));
+  assert.ok(r.csv.startsWith("﻿書類,書類番号,日付,お客様,現場名,合計(税込),既入金,請求・領収の金額,支払期限,入金日,最後に作った日時\r\n"));
   const lines = r.csv.slice(1).trim().split("\r\n");
   assert.equal(lines.length, 4);
-  assert.ok(lines[1].startsWith("見積書,2026-12-001,2026-12-05,'@佐藤,'-,5500,,5500,,"));   // 同じ日は 見積→請求→領収。見積の既入金は空
+  assert.ok(lines[1].startsWith("見積書,2026-12-001,2026-12-05,'@佐藤,'-,5500,,5500,,,"));   // 同じ日は 見積→請求→領収。見積の既入金は空
   assert.ok(lines[2].startsWith("領収書,2026-12-001,2026-12-05,'+田中,a b,5500,0,5500,,"));  // 改行は空白に
-  assert.equal(lines[3], "請求書,2026-12-002,2026-12-20,\"'=HYPERLINK(\"\"x\"\")\",\"鈴木, 様邸\",11000,0,11000,2027-01-31,2026-12-11 10:50");
+  assert.equal(lines[3], "請求書,2026-12-002,2026-12-20,\"'=HYPERLINK(\"\"x\"\")\",\"鈴木, 様邸\",11000,0,11000,2027-01-31,,2026-12-11 10:50");
   assert.equal(G.ledgerCsv(lg, { from: "2026-12-10" }).count, 1);
   assert.equal(G.ledgerCsv(lg, { to: "2026-12-05" }).count, 2);
   assert.equal(G.ledgerCsv(lg, { from: "2027-01-01" }).count, 0);
@@ -709,6 +709,61 @@ t("0.14.0 書類の台帳: 壊れた保存は捨てる・同じ行は1つ・多�
   const r = G.ledgerAdd(null, many);
   assert.equal(r.ledger.rows.length, G.LEDGER_MAX); assert.equal(r.ledger.rows[0].no, "2026-0006");
   assert.ok(r.notes[0].includes("古い 5 件"));
-  assert.equal(G.VERSION, "0.14.0");
+});
+t("0.15.0 入金日: 付ける・外す・作り直しても残る・CSV に出る・ありえない日と今日より後は止める", () => {
+  let lg = G.ledgerAdd(null, [
+    { kind: "invoice", no: "2026-12-001", date: "2026-12-01", buyer: "山田", site: "山田様邸", total: 55000, paid: 20000, amount: 35000, due: "2026-12-31" },
+    { kind: "estimate", no: "2026-12-001", date: "2026-11-25", buyer: "山田", total: 55000, amount: 55000 },
+  ], "2026-12-01 09:00").ledger;
+  let r = G.ledgerSetPaid(lg, "２０２６-12-001", "2026-12-20", "2026-12-21");               // 全角の番号も読む
+  assert.equal(r.row.paid_on, "2026-12-20"); assert.deepEqual(r.notes, []);
+  lg = r.ledger;
+  assert.ok(G.ledgerCsv(lg).csv.includes("請求書,2026-12-001,2026-12-01,山田,山田様邸,55000,20000,35000,2026-12-31,2026-12-20,2026-12-01 09:00"));
+  // 同じ番号で作り直す(誤字を直した)=入金日は残る。金額が変わった時は知らせる
+  const again = G.ledgerAdd(lg, [{ kind: "invoice", no: "2026-12-001", date: "2026-12-01", buyer: "山田", total: 55000, paid: 20000, amount: 35000, due: "2026-12-31" }]);
+  assert.equal(again.ledger.rows.find((x) => x.kind === "invoice").paid_on, "2026-12-20"); assert.deepEqual(again.notes, []);
+  const changed = G.ledgerAdd(lg, [{ kind: "invoice", no: "2026-12-001", date: "2026-12-01", buyer: "山田", total: 66000, paid: 20000, amount: 46000, due: "2026-12-31" }]);
+  assert.equal(changed.ledger.rows.find((x) => x.kind === "invoice").paid_on, "2026-12-20");
+  assert.ok(changed.notes[0].includes("35000円から 46000円"));
+  // 外す
+  r = G.ledgerSetPaid(lg, "2026-12-001", "", "2026-12-21");
+  assert.equal(r.row.paid_on, undefined); assert.equal(JSON.parse(JSON.stringify(r.ledger)).rows[0].paid_on, undefined);
+  assert.ok(G.ledgerSetPaid(r.ledger, "2026-12-001", "", "2026-12-21").notes[0].includes("付いていません"));
+  // 止める・知らせる
+  assert.throws(() => G.ledgerSetPaid(lg, "2026-12-009", "2026-12-20", "2026-12-21"), /ありません/);
+  assert.throws(() => G.ledgerSetPaid(lg, "2026-11-001", "2026-12-20", "2026-12-21"), /ありません/);   // 見積書だけの番号ではない
+  assert.throws(() => G.ledgerSetPaid(lg, "2026-12-001", "2026-02-30", "2026-12-21"), /ある日付/);
+  assert.throws(() => G.ledgerSetPaid(lg, "2026-12-001", "2026/12/20", "2026-12-21"), /ある日付/);
+  assert.throws(() => G.ledgerSetPaid(lg, "2026-12-001", "2026-12-22", "2026-12-21"), /今日/);
+  assert.ok(G.ledgerSetPaid(lg, "2026-12-001", "2026-11-30", "2026-12-21").notes[0].includes("前払い"));
+  // 壊れた保存: 見積書の入金日・ありえない日付は捨てる
+  const bad = G.normalizeLedger({ rows: [{ kind: "estimate", no: "2026-12-001", total: 1, amount: 1, paid_on: "2026-12-01" }, { kind: "invoice", no: "2026-12-002", total: 1, amount: 1, paid_on: "2026-13-01" }] });
+  assert.equal(bad.rows[0].paid_on, undefined); assert.equal(bad.rows[1].paid_on, undefined);
+  assert.equal(G.isRealDate("2028-02-29"), true); assert.equal(G.isRealDate("2027-02-29"), false);
+});
+t("0.15.0 期限を過ぎた未入金を上に出す: 入金日の無い請求書だけ・古い期限から・日数・全額受け取り済みは数えない", () => {
+  const lg = G.ledgerAdd(null, [
+    { kind: "invoice", no: "2026-11-001", date: "2026-11-01", buyer: "A", total: 11000, amount: 11000, due: "2026-11-30" },
+    { kind: "invoice", no: "2026-10-001", date: "2026-10-01", buyer: "B", total: 22000, amount: 22000, due: "2026-10-31" },
+    { kind: "invoice", no: "2026-11-002", date: "2026-11-05", buyer: "C", total: 33000, amount: 33000, due: "2026-11-30", paid_on: "2026-11-28" },
+    { kind: "invoice", no: "2026-12-001", date: "2026-12-01", buyer: "D", total: 44000, amount: 44000, due: "2026-12-21" },
+    { kind: "invoice", no: "2026-12-002", date: "2026-12-02", buyer: "E", total: 55000, amount: 55000, due: "2027-01-31" },
+    { kind: "invoice", no: "2026-12-003", date: "2026-12-03", buyer: "F", total: 6600, amount: 6600, due: "" },
+    { kind: "invoice", no: "2026-12-004", date: "2026-12-04", buyer: "G", total: 7700, paid: 7700, amount: 0, due: "2026-12-05" },
+    { kind: "receipt", no: "2026-11-001", date: "2026-11-28", buyer: "C", total: 33000, amount: 33000 },
+  ]).ledger;
+  const d = G.ledgerDues(lg, "2026-12-21");
+  assert.deepEqual(d.overdue.map((o) => [o.no, o.days]), [["2026-10-001", 51], ["2026-11-001", 21]]);
+  assert.equal(d.overdue_total, 33000);
+  assert.deepEqual(d.open.map((o) => o.no), ["2026-12-001", "2026-12-002"]);            // 期限の日は「まだ過ぎていない」
+  assert.equal(d.open_total, 99000);
+  assert.deepEqual(d.nodue.map((o) => o.no), ["2026-12-003"]); assert.equal(d.nodue_total, 6600);
+  const s = G.ledgerSummary(lg);
+  assert.deepEqual([s.unpaid, s.unpaid_total], [5, 138600]);
+  assert.equal(G.ledgerDues(lg, "2027-02-01").overdue.length, 4);                         // 年をまたいでも暦どおり
+  assert.equal(G.ledgerDues(lg, "2027-02-01").overdue[3].days, 1);
+  assert.deepEqual(G.ledgerDues(null, "2026-12-21").overdue, []);
+  assert.throws(() => G.ledgerDues(lg, "きょう"), /今日/);
+  assert.equal(G.VERSION, "0.15.0");
 });
 console.log(`genba tests ok: ${n}`);
