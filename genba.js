@@ -2,7 +2,7 @@
    通信しない・標準の部品だけ。請求書の検査は jp-invoice-check と同じ決まり(JPInvoice)を使う。MIT・nexus-tools */
 (function (root) {
   "use strict";
-  var VERSION = "0.14.0";
+  var VERSION = "0.15.0";
   var MAX_ITEMS = 300;              // 1つの書類の品目の上限(大きすぎる入力で固まらないため)
   var MAX_YEN = 100000000000;       // 1行の金額の上限 1,000億円(打ち間違いを止める)
   var J = root.JPInvoice || (typeof require === "function" ? require("./jpinvoice_core.js") : null);
@@ -583,7 +583,7 @@
   // ---- 0.14.0 書類の台帳(番号を付けた見積書・請求書・領収書の一覧)。端末の中だけに残し、CSV で書き出す ----
   // 同じ番号の書類を作り直したら上書き(行が増えない)。入金の照らし合わせ・控えに使う。入金済みかの判断はしない(使う人の通帳と合わせる)
   var LEDGER_MAX = 3000, LEDGER_KIND = {estimate: "見積書", invoice: "請求書", receipt: "領収書"};
-  var LEDGER_COLS = ["書類", "書類番号", "日付", "お客様", "現場名", "合計(税込)", "既入金", "請求・領収の金額", "支払期限", "最後に作った日時"];
+  var LEDGER_COLS = ["書類", "書類番号", "日付", "お客様", "現場名", "合計(税込)", "既入金", "請求・領収の金額", "支払期限", "入金日", "最後に作った日時"];
   var DOCNO_RE = /^\d{4}(-\d{2})?-\d{3,5}$/, DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
   function ledText(v, max) { v = nfkc(v).replace(/[\u0000-\u001F\u007F]/g, " ").trim(); return v.slice(0, max || 80); }
   function ledInt(v) { v = Number(v); return isFinite(v) && Math.floor(v) === v && Math.abs(v) <= 1e12 ? v : null; }
@@ -593,6 +593,8 @@
       total: ledInt(r.total), paid: ledInt(r.paid), amount: ledInt(r.amount), due: DATE_RE.test(String(r.due || "")) ? String(r.due) : "", made: ledText(r.made, 25)};
     if (o.total == null || o.amount == null) return null;
     if (o.paid == null) o.paid = 0;
+    // 0.15.0 入金日(請求書だけ・使う人が付けた日。NEXUS は入金を判断しない)
+    if (o.kind === "invoice" && isRealDate(r.paid_on)) o.paid_on = String(r.paid_on);
     return o;
   }
   function normalizeLedger(raw) {
@@ -623,7 +625,15 @@
       var o = normalizeLedgerRow(Object.assign({}, r, {made: made || r.made || ""}));
       if (!o) return;
       var i = lg.rows.findIndex(function (x) { return x.kind === o.kind && x.no === o.no; });
-      if (i >= 0) lg.rows[i] = o; else lg.rows.push(o);
+      if (i >= 0) {
+        // 0.15.0 作り直しても、使う人が付けた入金日は残す(金額が変わった時は知らせる)
+        var old = lg.rows[i];
+        if (old.paid_on && !o.paid_on) {
+          o.paid_on = old.paid_on;
+          if (old.amount !== o.amount) notes.push("請求書 " + o.no + " は入金日 " + old.paid_on + " が付いたまま、請求の金額が " + old.amount + "円から " + o.amount + "円に変わりました。通帳と合わせてください。");
+        }
+        lg.rows[i] = o;
+      } else lg.rows.push(o);
     });
     if (lg.rows.length > LEDGER_MAX) {
       var drop = lg.rows.length - LEDGER_MAX;
@@ -650,15 +660,62 @@
     }).sort(function (a, b) { return (a.date || "9999") < (b.date || "9999") ? -1 : (a.date || "9999") > (b.date || "9999") ? 1 : order[a.kind] - order[b.kind] || (a.no < b.no ? -1 : a.no > b.no ? 1 : 0); });
     var lines = [LEDGER_COLS.map(function (c) { return csvCell(c); }).join(",")];
     rows.forEach(function (r) {
-      lines.push([csvCell(LEDGER_KIND[r.kind]), csvCell(r.no), csvCell(r.date), csvCell(r.buyer), csvCell(r.site), csvCell(r.total, true), csvCell(r.kind === "estimate" ? "" : r.paid, true), csvCell(r.amount, true), csvCell(r.due), csvCell(r.made)].join(","));
+      lines.push([csvCell(LEDGER_KIND[r.kind]), csvCell(r.no), csvCell(r.date), csvCell(r.buyer), csvCell(r.site), csvCell(r.total, true), csvCell(r.kind === "estimate" ? "" : r.paid, true), csvCell(r.amount, true), csvCell(r.due), csvCell(r.paid_on || ""), csvCell(r.made)].join(","));
     });
     return {csv: "﻿" + lines.join("\r\n") + "\r\n", count: rows.length};
   }
-  // 台帳のまとめ(画面に出す): 種類ごとの件数と、請求書の金額の合計
+  // 台帳のまとめ(画面に出す): 種類ごとの件数と、請求書の金額の合計・入金日の無い請求書
   function ledgerSummary(ledger) {
-    var lg = normalizeLedger(ledger), s = {count: lg.rows.length, estimate: 0, invoice: 0, receipt: 0, invoiced: 0, received: 0};
-    lg.rows.forEach(function (r) { s[r.kind]++; if (r.kind === "invoice") s.invoiced += r.amount; if (r.kind === "receipt") s.received += r.amount; });
+    var lg = normalizeLedger(ledger), s = {count: lg.rows.length, estimate: 0, invoice: 0, receipt: 0, invoiced: 0, received: 0, unpaid: 0, unpaid_total: 0};
+    lg.rows.forEach(function (r) {
+      s[r.kind]++;
+      if (r.kind === "invoice") { s.invoiced += r.amount; if (!r.paid_on && r.amount > 0) { s.unpaid++; s.unpaid_total += r.amount; } }
+      if (r.kind === "receipt") s.received += r.amount;
+    });
     return s;
+  }
+
+  // ---- 0.15.0 入金日を付ける・期限を過ぎた未入金を上に出す ----
+  // 入金したかは NEXUS が判断しない。使う人が通帳を見て付けた日だけで「入金日の無い請求書」を数える
+  function isRealDate(v) {
+    v = String(v == null ? "" : v);
+    if (!DATE_RE.test(v)) return false;
+    var y = +v.slice(0, 4), m = +v.slice(5, 7), d = +v.slice(8, 10), t = new Date(Date.UTC(y, m - 1, d));
+    return y >= 1900 && t.getUTCFullYear() === y && t.getUTCMonth() === m - 1 && t.getUTCDate() === d;
+  }
+  function dayDiff(a, b) { return Math.round((Date.UTC(+b.slice(0, 4), +b.slice(5, 7) - 1, +b.slice(8, 10)) - Date.UTC(+a.slice(0, 4), +a.slice(5, 7) - 1, +a.slice(8, 10))) / 86400000); }
+  // 請求書の番号に入金日を付ける(空で外す)。今日より後の日は付けない。請求書の日付より前の日は付けて知らせる
+  function ledgerSetPaid(ledger, no, date, today) {
+    var lg = normalizeLedger(ledger), notes = [];
+    no = nfkc(no).trim(); date = nfkc(date == null ? "" : date).trim();
+    var r = lg.rows.find(function (x) { return x.kind === "invoice" && x.no === no; });
+    if (!r) throw err("台帳に請求書 " + (no || "(番号なし)") + " がありません。");
+    if (!date) {
+      if (!r.paid_on) notes.push("請求書 " + no + " には入金日が付いていません。");
+      delete r.paid_on;
+      return {ledger: lg, notes: notes, row: r};
+    }
+    if (!isRealDate(date)) throw err("入金した日は 2026-12-25 の形の、ある日付で入れてください。");
+    if (isRealDate(today) && date > today) throw err("入金した日が今日(" + today + ")より後になっています。");
+    if (r.date && date < r.date) notes.push("入金した日 " + date + " が請求書の日付 " + r.date + " より前です(前払いならそのままで構いません)。");
+    r.paid_on = date;
+    return {ledger: lg, notes: notes, row: r};
+  }
+  // 入金日の無い請求書を「期限を過ぎた(古い期限から)」「期限前」「期限の無い」に分ける。請求の金額が 0 の請求書(全額受け取り済み)は数えない
+  function ledgerDues(ledger, today) {
+    if (!isRealDate(today)) throw err("今日の日付が読めません。");
+    var lg = normalizeLedger(ledger), res = {today: today, overdue: [], open: [], nodue: [], overdue_total: 0, open_total: 0, nodue_total: 0};
+    lg.rows.forEach(function (r) {
+      if (r.kind !== "invoice" || r.paid_on || r.amount <= 0) return;
+      var o = {no: r.no, date: r.date, buyer: r.buyer, site: r.site, amount: r.amount, due: r.due, days: r.due ? dayDiff(r.due, today) : null};
+      if (!r.due) { res.nodue.push(o); res.nodue_total += r.amount; }
+      else if (r.due < today) { res.overdue.push(o); res.overdue_total += r.amount; }
+      else { res.open.push(o); res.open_total += r.amount; }
+    });
+    var byDue = function (a, b) { return a.due < b.due ? -1 : a.due > b.due ? 1 : a.no < b.no ? -1 : a.no > b.no ? 1 : 0; };
+    res.overdue.sort(byDue); res.open.sort(byDue);
+    res.nodue.sort(function (a, b) { return (a.date || "9999") < (b.date || "9999") ? -1 : (a.date || "9999") > (b.date || "9999") ? 1 : a.no < b.no ? -1 : 1; });
+    return res;
   }
 
   // ---- 0.6.0 紙の用紙に印字する時の配置(用紙の左上から mm)。端末の中と設定の JSON に残す ----
@@ -711,7 +768,7 @@
   }
 
   var api = {VERSION: VERSION, MAX_ITEMS: MAX_ITEMS, parseLine: parseLine, parseMemo: parseMemo, parseQty: parseQty, parseYen: parseYen, qtyText: qtyText,
-    lineAmount: lineAmount, PCT_BASES: PCT_BASES, CATEGORIES: CATEGORIES, FIVE_ITEMS: FIVE_ITEMS, FIVE_MODES: FIVE_MODES, breakdown: breakdown, breakdownText: breakdownText, breakdownNotices: breakdownNotices, makeReport: makeReport, makeEstimate: makeEstimate, makeInvoice: makeInvoice, makeReceipt: makeReceipt, stampDuty: stampDuty, DOCNO_MODES: DOCNO_MODES, docNoPeriod: docNoPeriod, formatDocNo: formatDocNo, normalizeDocNoState: normalizeDocNoState, assignDocNos: assignDocNos, resetDocNos: resetDocNos, setNextDocNo: setNextDocNo, LEDGER_MAX: LEDGER_MAX, LEDGER_COLS: LEDGER_COLS, normalizeLedger: normalizeLedger, ledgerRowsFrom: ledgerRowsFrom, ledgerAdd: ledgerAdd, ledgerCsv: ledgerCsv, ledgerSummary: ledgerSummary, parseTerms: parseTerms, termsLabel: termsLabel, dueDate: dueDate, TERMS: TERMS, totalsByRate: totalsByRate, fromMemo: fromMemo, fromSpeech: fromSpeech, kanjiToInt: kanjiToInt,
+    lineAmount: lineAmount, PCT_BASES: PCT_BASES, CATEGORIES: CATEGORIES, FIVE_ITEMS: FIVE_ITEMS, FIVE_MODES: FIVE_MODES, breakdown: breakdown, breakdownText: breakdownText, breakdownNotices: breakdownNotices, makeReport: makeReport, makeEstimate: makeEstimate, makeInvoice: makeInvoice, makeReceipt: makeReceipt, stampDuty: stampDuty, DOCNO_MODES: DOCNO_MODES, docNoPeriod: docNoPeriod, formatDocNo: formatDocNo, normalizeDocNoState: normalizeDocNoState, assignDocNos: assignDocNos, resetDocNos: resetDocNos, setNextDocNo: setNextDocNo, LEDGER_MAX: LEDGER_MAX, LEDGER_COLS: LEDGER_COLS, normalizeLedger: normalizeLedger, ledgerRowsFrom: ledgerRowsFrom, ledgerAdd: ledgerAdd, ledgerCsv: ledgerCsv, ledgerSummary: ledgerSummary, ledgerSetPaid: ledgerSetPaid, ledgerDues: ledgerDues, isRealDate: isRealDate, parseTerms: parseTerms, termsLabel: termsLabel, dueDate: dueDate, TERMS: TERMS, totalsByRate: totalsByRate, fromMemo: fromMemo, fromSpeech: fromSpeech, kanjiToInt: kanjiToInt,
     COLUMNS: COLUMNS, COLUMNS_REQUIRED: COLUMNS_REQUIRED, defaultSettings: defaultSettings, normalizeSettings: normalizeSettings, migrateCompany: migrateCompany, exportSettings: exportSettings, importSettings: importSettings,
     KIND_TITLE: KIND_TITLE, docData: docData, dateJa: dateJa, PAPERS: PAPERS, PAPER_ITEM_KEYS: PAPER_ITEM_KEYS, PAPER_FIELD_KEYS: FIELD_KEYS_ALL(), defaultPaper: defaultPaper, normalizePaper: normalizePaper, serializePaper: serializePaper, paperTexts: paperTexts};
   if (typeof module !== "undefined" && module.exports) module.exports = api; else root.Genba = api;
