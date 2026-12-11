@@ -2,7 +2,7 @@
    通信しない・標準の部品だけ。請求書の検査は jp-invoice-check と同じ決まり(JPInvoice)を使う。MIT・nexus-tools */
 (function (root) {
   "use strict";
-  var VERSION = "0.12.0";
+  var VERSION = "0.14.0";
   var MAX_ITEMS = 300;              // 1つの書類の品目の上限(大きすぎる入力で固まらないため)
   var MAX_YEN = 100000000000;       // 1行の金額の上限 1,000億円(打ち間違いを止める)
   var J = root.JPInvoice || (typeof require === "function" ? require("./jpinvoice_core.js") : null);
@@ -427,7 +427,7 @@
   var MAX_IMAGE = 1500000;                                       // 画像1つ(data URL)約1.5MB まで
   var SETTINGS_LIMITS = {name: 100, regno: 20, address: 200, phone: 40, bank: 300, footer: 500};
   function defaultSettings() {
-    return {name: "", regno: "", address: "", phone: "", bank: "", footer: "", pay_terms: "", logo: "", seal: "", accent: DEFAULT_ACCENT, columns: COLUMNS.slice()};
+    return {name: "", regno: "", address: "", phone: "", bank: "", footer: "", pay_terms: "", doc_no: "", logo: "", seal: "", accent: DEFAULT_ACCENT, columns: COLUMNS.slice()};
   }
   function cleanImage(v) {
     v = String(v == null ? "" : v);
@@ -441,6 +441,7 @@
     });
     s.logo = cleanImage(raw.logo); s.seal = cleanImage(raw.seal);
     if (parseTerms(raw.pay_terms)) s.pay_terms = String(raw.pay_terms).trim();   // 0.11.0 読めない決まりは「なし」
+    if (isDocNoMode(raw.doc_no)) s.doc_no = String(raw.doc_no);       // 0.13.0 読めない付け方は「付けない」
     if (/^#[0-9a-fA-F]{6}$/.test(String(raw.accent || ""))) s.accent = String(raw.accent).toLowerCase();
     if (Array.isArray(raw.columns)) {
       var cols = [];
@@ -496,7 +497,8 @@
       "作業の記録": r.notes.join("、"), "有効期限": kind === "estimate" ? "発行から" + e.valid_days + "日" : "",
       "支払期限": kind === "invoice" && iv.due_date ? dateJa(iv.due_date) : "", "支払条件": kind === "invoice" ? (iv.pay_terms_label || "") : "",
       "領収金額": kind === "receipt" && rc ? rc.amount : "", "但し書き": kind === "receipt" && rc ? "但し " + rc.proviso : "",
-      "印紙税": kind === "receipt" && rc && rc.stamp.needed && rc.stamp.known ? rc.stamp.amount : ""
+      "印紙税": kind === "receipt" && rc && rc.stamp.needed && rc.stamp.known ? rc.stamp.amount : "",
+      "書類番号": DOCNO_KINDS.indexOf(kind) >= 0 && out.doc_nos && out.doc_nos[kind] ? String(out.doc_nos[kind]) : ""
     };
     // 0.12.0: 全額を受け取っていない領収書には税率ごとの欄を入れない(分けられないため)
     if (kind === "receipt" && rc && !rc.by_rate.length) ["10%対象", "消費税10%", "8%対象", "消費税8%"].forEach(function (k) { fields[k] = ""; });
@@ -510,6 +512,153 @@
         "金額": it.amount, "税率": it.rate + "%" + (it.reduced ? "(軽減)" : ""), "区分": it.category || "その他"};
     });
     return {kind: kind, fields: fields, items: items, rates: e.totals.map(function (t) { return t.rate; })};
+  }
+
+  // ---- 0.13.0 書類番号(見積書・請求書・領収書)。自社の設定で「付ける」を選んだ時だけ ----
+  // 番号は書類の日付の年月(または年)ごとに 001 から数える。1つの現場の下書きで一度付いた番号は、作り直しても変わらない
+  // (誤字を直して何度「書類を作る」を押しても番号が飛ばない)。「入力を消す」(次の現場)で次の番号へ進む。
+  // 使った番号は端末の中にだけ残す(送らない)。番号を飛ばした・重ねたかの判断はしない(使う人の台帳と合わせる)
+  var DOCNO_MODES = {"": "付けない", ym: "年月ごと(2026-12-001)", y: "年ごと(2026-0001)"};
+  function isDocNoMode(m) { return m === "ym" || m === "y"; }
+  var DOCNO_KINDS = ["estimate", "invoice", "receipt"];
+  var MAX_SEQ = 99999;
+  function docNoPeriod(mode, date) {
+    var m = /^(\d{4})-(\d{2})-\d{2}$/.exec(String(date || ""));
+    if (!m || !isDocNoMode(mode)) return "";
+    return mode === "ym" ? m[1] + "-" + m[2] : m[1];
+  }
+  function formatDocNo(mode, date, seq) {
+    var per = docNoPeriod(mode, date);
+    seq = Math.floor(Number(seq));
+    if (!per || !(seq >= 1 && seq <= MAX_SEQ)) return "";
+    return per + "-" + String(seq).padStart(mode === "ym" ? 3 : 4, "0");
+  }
+  function normalizeDocNoState(raw) {
+    if (typeof raw === "string") { try { raw = JSON.parse(raw); } catch (e) { raw = null; } }
+    raw = raw && typeof raw === "object" ? raw : {};
+    var st = {format: 1, mode: isDocNoMode(raw.mode) ? String(raw.mode) : "", counters: {}, current: {}};
+    var c = raw.counters && typeof raw.counters === "object" ? raw.counters : {};
+    Object.keys(c).slice(0, 2000).forEach(function (k) {
+      var v = Math.floor(Number(c[k]));
+      if (/^(estimate|invoice|receipt):\d{4}(-\d{2})?$/.test(k) && v >= 0 && v <= MAX_SEQ) st.counters[k] = v;
+    });
+    var cur = raw.current && typeof raw.current === "object" ? raw.current : {};
+    DOCNO_KINDS.forEach(function (k) { var v = nfkc(cur[k]).trim().slice(0, 40); if (v && !/[\u0000-\u001F<>]/.test(v)) st.current[k] = v; });
+    return st;
+  }
+  // 下書きの書類に番号を付ける(付いていれば変えない)。dates = {estimate: "2026-12-10", invoice: ..., receipt: ...}
+  function assignDocNos(state, mode, dates) {
+    var st = normalizeDocNoState(state), notes = [];
+    mode = isDocNoMode(mode) ? String(mode) : "";
+    if (st.mode !== mode) { st.mode = mode; st.current = {}; }        // 付け方を変えたら、いまの下書きの番号は付け直す
+    if (!mode) return {state: st, numbers: {}, notes: notes};
+    DOCNO_KINDS.forEach(function (k) {
+      if (st.current[k] || !dates || !dates[k]) return;
+      var per = docNoPeriod(mode, dates[k]);
+      if (!per) return;
+      var key = k + ":" + per, next = (st.counters[key] || 0) + 1;
+      if (next > MAX_SEQ) { notes.push(KIND_TITLE[k] + "の番号が " + per + " の上限(" + MAX_SEQ + ")に達したため、付けていません。"); return; }
+      st.counters[key] = next;
+      st.current[k] = formatDocNo(mode, dates[k], next);
+    });
+    var numbers = {};
+    DOCNO_KINDS.forEach(function (k) { if (st.current[k]) numbers[k] = st.current[k]; });
+    return {state: st, numbers: numbers, notes: notes};
+  }
+  // 次の現場へ(「入力を消す」): いまの下書きの番号を外す。使った番号の数(counters)は残す
+  function resetDocNos(state) { var st = normalizeDocNoState(state); st.current = {}; return st; }
+  // ほかのアプリの続きから始める: その年月(年)の次の番号を n にする(n-1 まで使ったことにする)。下げると番号が重なるので知らせる
+  function setNextDocNo(state, mode, kind, date, n) {
+    var st = normalizeDocNoState(state), per = docNoPeriod(mode, date);
+    n = Math.floor(Number(nfkc(n)));
+    if (DOCNO_KINDS.indexOf(kind) < 0) throw err("書類の種類は 見積書・請求書・領収書 のどれかです。");
+    if (!per) throw err("番号の付け方(年月ごと・年ごと)を先に選んでください。");
+    if (!(n >= 1 && n <= MAX_SEQ)) throw err("次の番号は 1〜" + MAX_SEQ + " の数字で入れてください。");
+    var key = kind + ":" + per, before = st.counters[key] || 0, notes = [];
+    st.counters[key] = n - 1;
+    if (n - 1 < before) notes.push(KIND_TITLE[kind] + "の " + per + " は " + before + " 番まで使っています。次を " + n + " 番にすると、前に出した書類と番号が重なることがあります。");
+    return {state: st, next: formatDocNo(mode, date, n), notes: notes};
+  }
+
+  // ---- 0.14.0 書類の台帳(番号を付けた見積書・請求書・領収書の一覧)。端末の中だけに残し、CSV で書き出す ----
+  // 同じ番号の書類を作り直したら上書き(行が増えない)。入金の照らし合わせ・控えに使う。入金済みかの判断はしない(使う人の通帳と合わせる)
+  var LEDGER_MAX = 3000, LEDGER_KIND = {estimate: "見積書", invoice: "請求書", receipt: "領収書"};
+  var LEDGER_COLS = ["書類", "書類番号", "日付", "お客様", "現場名", "合計(税込)", "既入金", "請求・領収の金額", "支払期限", "最後に作った日時"];
+  var DOCNO_RE = /^\d{4}(-\d{2})?-\d{3,5}$/, DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+  function ledText(v, max) { v = nfkc(v).replace(/[\u0000-\u001F\u007F]/g, " ").trim(); return v.slice(0, max || 80); }
+  function ledInt(v) { v = Number(v); return isFinite(v) && Math.floor(v) === v && Math.abs(v) <= 1e12 ? v : null; }
+  function normalizeLedgerRow(r) {
+    if (!r || typeof r !== "object" || DOCNO_KINDS.indexOf(r.kind) < 0 || !DOCNO_RE.test(String(r.no || ""))) return null;
+    var o = {kind: String(r.kind), no: String(r.no), date: DATE_RE.test(String(r.date || "")) ? String(r.date) : "", buyer: ledText(r.buyer), site: ledText(r.site),
+      total: ledInt(r.total), paid: ledInt(r.paid), amount: ledInt(r.amount), due: DATE_RE.test(String(r.due || "")) ? String(r.due) : "", made: ledText(r.made, 25)};
+    if (o.total == null || o.amount == null) return null;
+    if (o.paid == null) o.paid = 0;
+    return o;
+  }
+  function normalizeLedger(raw) {
+    if (typeof raw === "string") { try { raw = JSON.parse(raw); } catch (e) { raw = null; } }
+    var rows = raw && typeof raw === "object" && Array.isArray(raw.rows) ? raw.rows : [], seen = {}, out = [];
+    rows.slice(-LEDGER_MAX).forEach(function (r) {
+      var o = normalizeLedgerRow(r);
+      if (!o || seen[o.kind + " " + o.no]) return;
+      seen[o.kind + " " + o.no] = true; out.push(o);
+    });
+    return {format: 1, rows: out};
+  }
+  // 作った書類(fromMemo の結果と付いた番号)から台帳の行を作る。番号の無い書類は載せない
+  function ledgerRowsFrom(out, numbers) {
+    numbers = numbers || (out && out.doc_nos) || {};
+    if (!out || !out.invoice) return [];
+    var iv = out.invoice, inv = iv.invoice, e = out.estimate || {}, rc = out.receipt, rows = [];
+    var due = iv.balance_due == null ? iv.grand_total : iv.balance_due;
+    if (numbers.estimate) rows.push({kind: "estimate", no: numbers.estimate, date: e.date || inv.date, buyer: e.buyer || inv.buyer.name, site: e.site || iv.site, total: iv.grand_total, paid: 0, amount: iv.grand_total, due: ""});
+    if (numbers.invoice) rows.push({kind: "invoice", no: numbers.invoice, date: inv.date, buyer: inv.buyer.name, site: iv.site, total: iv.grand_total, paid: iv.paid_total || 0, amount: due, due: iv.due_date || ""});
+    if (numbers.receipt && rc) rows.push({kind: "receipt", no: numbers.receipt, date: rc.date, buyer: rc.buyer, site: rc.site, total: iv.grand_total, paid: iv.paid_total || 0, amount: rc.amount, due: ""});
+    return rows.map(normalizeLedgerRow).filter(Boolean);
+  }
+  // 台帳に足す(同じ書類・同じ番号は上書き)。多すぎる時は古い行から外し、知らせる
+  function ledgerAdd(ledger, rows, made) {
+    var lg = normalizeLedger(ledger), notes = [];
+    (rows || []).forEach(function (r) {
+      var o = normalizeLedgerRow(Object.assign({}, r, {made: made || r.made || ""}));
+      if (!o) return;
+      var i = lg.rows.findIndex(function (x) { return x.kind === o.kind && x.no === o.no; });
+      if (i >= 0) lg.rows[i] = o; else lg.rows.push(o);
+    });
+    if (lg.rows.length > LEDGER_MAX) {
+      var drop = lg.rows.length - LEDGER_MAX;
+      lg.rows = lg.rows.slice(drop);
+      notes.push("台帳は " + LEDGER_MAX + " 件までです。古い " + drop + " 件を外しました(先に CSV で書き出しておくと残せます)。");
+    }
+    return {ledger: lg, notes: notes};
+  }
+  // CSV のひと升。=・+・-・@ で始まる文字は Excel が式として読むので頭に ' を付ける(数の升は数のまま)
+  function csvCell(v, isNum) {
+    if (isNum) return v == null ? "" : String(v);
+    v = String(v == null ? "" : v);
+    if (/^[=+\-@\t\r]/.test(v)) v = "'" + v;
+    return /[",\r\n]/.test(v) ? "\"" + v.replace(/"/g, "\"\"") + "\"" : v;
+  }
+  // Excel でそのまま開ける CSV(UTF-8 の BOM・CRLF)。日付・種類・番号の順に並べる。from/to(YYYY-MM-DD)で期間を絞れる
+  function ledgerCsv(ledger, opts) {
+    opts = opts || {};
+    var lg = normalizeLedger(ledger), order = {estimate: 0, invoice: 1, receipt: 2};
+    var rows = lg.rows.filter(function (r) {
+      if (opts.from && DATE_RE.test(opts.from) && (!r.date || r.date < opts.from)) return false;
+      if (opts.to && DATE_RE.test(opts.to) && (!r.date || r.date > opts.to)) return false;
+      return true;
+    }).sort(function (a, b) { return (a.date || "9999") < (b.date || "9999") ? -1 : (a.date || "9999") > (b.date || "9999") ? 1 : order[a.kind] - order[b.kind] || (a.no < b.no ? -1 : a.no > b.no ? 1 : 0); });
+    var lines = [LEDGER_COLS.map(function (c) { return csvCell(c); }).join(",")];
+    rows.forEach(function (r) {
+      lines.push([csvCell(LEDGER_KIND[r.kind]), csvCell(r.no), csvCell(r.date), csvCell(r.buyer), csvCell(r.site), csvCell(r.total, true), csvCell(r.kind === "estimate" ? "" : r.paid, true), csvCell(r.amount, true), csvCell(r.due), csvCell(r.made)].join(","));
+    });
+    return {csv: "﻿" + lines.join("\r\n") + "\r\n", count: rows.length};
+  }
+  // 台帳のまとめ(画面に出す): 種類ごとの件数と、請求書の金額の合計
+  function ledgerSummary(ledger) {
+    var lg = normalizeLedger(ledger), s = {count: lg.rows.length, estimate: 0, invoice: 0, receipt: 0, invoiced: 0, received: 0};
+    lg.rows.forEach(function (r) { s[r.kind]++; if (r.kind === "invoice") s.invoiced += r.amount; if (r.kind === "receipt") s.received += r.amount; });
+    return s;
   }
 
   // ---- 0.6.0 紙の用紙に印字する時の配置(用紙の左上から mm)。端末の中と設定の JSON に残す ----
@@ -536,7 +685,7 @@
   }
   function serializePaper(p) { return JSON.stringify(normalizePaper(p)); }
   function FIELD_KEYS_ALL() {
-    return ["書類名", "現場名", "日付", "天気", "お客様", "自分の名前", "登録番号", "住所", "電話", "振込先", "備考", "合計", "10%対象", "消費税10%", "8%対象", "消費税8%", "税込合計", "既入金", "請求金額", "軽減の注記", "作業した人", "作業の記録", "有効期限", "支払期限", "支払条件", "領収金額", "但し書き", "印紙税"].concat(FIVE_ITEMS, PAPER_ITEM_KEYS);
+    return ["書類名", "現場名", "日付", "天気", "お客様", "自分の名前", "登録番号", "住所", "電話", "振込先", "備考", "合計", "10%対象", "消費税10%", "8%対象", "消費税8%", "税込合計", "既入金", "請求金額", "軽減の注記", "作業した人", "作業の記録", "有効期限", "支払期限", "支払条件", "領収金額", "但し書き", "印紙税", "書類番号"].concat(FIVE_ITEMS, PAPER_ITEM_KEYS);
   }
   function yenText(v) { return typeof v === "number" ? v.toLocaleString("ja-JP") : String(v == null ? "" : v); }
   // 印字する文字と位置(mm・ずれの補正込み)。品目の列は「行の間隔」ずつ下へ、決めた行数まで
@@ -562,7 +711,7 @@
   }
 
   var api = {VERSION: VERSION, MAX_ITEMS: MAX_ITEMS, parseLine: parseLine, parseMemo: parseMemo, parseQty: parseQty, parseYen: parseYen, qtyText: qtyText,
-    lineAmount: lineAmount, PCT_BASES: PCT_BASES, CATEGORIES: CATEGORIES, FIVE_ITEMS: FIVE_ITEMS, FIVE_MODES: FIVE_MODES, breakdown: breakdown, breakdownText: breakdownText, breakdownNotices: breakdownNotices, makeReport: makeReport, makeEstimate: makeEstimate, makeInvoice: makeInvoice, makeReceipt: makeReceipt, stampDuty: stampDuty, parseTerms: parseTerms, termsLabel: termsLabel, dueDate: dueDate, TERMS: TERMS, totalsByRate: totalsByRate, fromMemo: fromMemo, fromSpeech: fromSpeech, kanjiToInt: kanjiToInt,
+    lineAmount: lineAmount, PCT_BASES: PCT_BASES, CATEGORIES: CATEGORIES, FIVE_ITEMS: FIVE_ITEMS, FIVE_MODES: FIVE_MODES, breakdown: breakdown, breakdownText: breakdownText, breakdownNotices: breakdownNotices, makeReport: makeReport, makeEstimate: makeEstimate, makeInvoice: makeInvoice, makeReceipt: makeReceipt, stampDuty: stampDuty, DOCNO_MODES: DOCNO_MODES, docNoPeriod: docNoPeriod, formatDocNo: formatDocNo, normalizeDocNoState: normalizeDocNoState, assignDocNos: assignDocNos, resetDocNos: resetDocNos, setNextDocNo: setNextDocNo, LEDGER_MAX: LEDGER_MAX, LEDGER_COLS: LEDGER_COLS, normalizeLedger: normalizeLedger, ledgerRowsFrom: ledgerRowsFrom, ledgerAdd: ledgerAdd, ledgerCsv: ledgerCsv, ledgerSummary: ledgerSummary, parseTerms: parseTerms, termsLabel: termsLabel, dueDate: dueDate, TERMS: TERMS, totalsByRate: totalsByRate, fromMemo: fromMemo, fromSpeech: fromSpeech, kanjiToInt: kanjiToInt,
     COLUMNS: COLUMNS, COLUMNS_REQUIRED: COLUMNS_REQUIRED, defaultSettings: defaultSettings, normalizeSettings: normalizeSettings, migrateCompany: migrateCompany, exportSettings: exportSettings, importSettings: importSettings,
     KIND_TITLE: KIND_TITLE, docData: docData, dateJa: dateJa, PAPERS: PAPERS, PAPER_ITEM_KEYS: PAPER_ITEM_KEYS, PAPER_FIELD_KEYS: FIELD_KEYS_ALL(), defaultPaper: defaultPaper, normalizePaper: normalizePaper, serializePaper: serializePaper, paperTexts: paperTexts};
   if (typeof module !== "undefined" && module.exports) module.exports = api; else root.Genba = api;
