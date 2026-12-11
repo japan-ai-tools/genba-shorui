@@ -136,5 +136,17 @@ class TestPwa(unittest.TestCase):
         self.assertIn('location.protocol === "https:"', page)  # ファイルを直接開いた時は登録しない
 
 
+class TestLedger(unittest.TestCase):
+    """0.14.0: 書類の台帳。端末の中だけに残し、CSV で書き出す"""
+
+    def test_ledger_panel(self):
+        page = build.build()
+        for i in ("ledger-box", "ledger-sum", "ledger-from", "ledger-to", "ledger-csv", "ledger-clear", "ledger-msg"):
+            self.assertIn(f'id="{i}"', page, i)
+        self.assertIn('"genba-shorui:ledger:v1"', page)
+        self.assertIn("G.ledgerCsv(readStore(LKEY)", page)
+        self.assertIn("外には送りません", page)
+
+
 if __name__ == "__main__":
     unittest.main()
