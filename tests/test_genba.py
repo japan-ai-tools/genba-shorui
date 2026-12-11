@@ -147,6 +147,15 @@ class TestLedger(unittest.TestCase):
         self.assertIn("G.ledgerCsv(readStore(LKEY)", page)
         self.assertIn("外には送りません", page)
 
+    def test_paid_date_panel(self):
+        """0.15.0: 入金日を付ける・期限を過ぎた未入金を上に出す(判断はしない)"""
+        page = build.build()
+        for i in ("due-alert", "ledger-due", "ledger-inv", "ledger-paid", "ledger-paid-set"):
+            self.assertIn(f'id="{i}"', page, i)
+        self.assertIn("G.ledgerSetPaid(readStore(LKEY)", page)
+        self.assertIn("G.ledgerDues(raw, todayText())", page)
+        self.assertIn("入金したかは、このアプリは判断しません", page)
+
 
 if __name__ == "__main__":
     unittest.main()
