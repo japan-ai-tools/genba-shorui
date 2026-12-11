@@ -359,7 +359,7 @@ t("0.6.0 自社の設定: 書き出しの形と読み込み", () => {
   assert.deepEqual(Object.keys(o), ["app", "type", "format", "version", "exported_at", "settings", "paper"]);
   assert.equal(o.app, "genba-shorui"); assert.equal(o.type, "settings"); assert.equal(o.format, 1); assert.equal(o.version, G.VERSION);
   assert.equal(o.exported_at, "2026-11-23T00:00:00.000Z");
-  assert.deepEqual(Object.keys(o.settings).sort(), ["accent", "address", "bank", "columns", "footer", "logo", "name", "pay_terms", "phone", "regno", "seal"]);
+  assert.deepEqual(Object.keys(o.settings).sort(), ["accent", "address", "bank", "columns", "doc_no", "footer", "logo", "name", "pay_terms", "phone", "regno", "seal"]);
   assert.equal(o.settings.accent, "#aa3300");
   assert.deepEqual(o.settings.columns, ["金額", "品名", "数量", "税率"]);                // 外せない列は足す
   assert.equal(o.paper.paper, "B5");
@@ -604,6 +604,111 @@ t("0.12.0 領収書の差し込み(Excel・紙)。請求書・見積には入れ
   assert.equal(G.docData(part, {}, "receipt").fields["10%対象"], "");                  // 残りの領収書に税率ごとの欄は入れない
   const pt = G.paperTexts({ kind: "receipt", fields: [{ key: "領収金額", x: 100, y: 50 }, { key: "印紙税", x: 10, y: 10 }] }, G.docData(out, {}, "receipt"));
   assert.equal(pt.texts[0].text, "55,000"); assert.equal(pt.texts[0].align, "right");
-  assert.equal(G.VERSION, "0.12.0");
+});
+t("0.13.0 書類番号: 年月ごと・年ごとに 001 から。同じ下書きで作り直しても変わらない・次の現場で進む", () => {
+  const d = { estimate: "2026-12-10", invoice: "2026-12-10", receipt: "2027-01-05" };
+  let r = G.assignDocNos(null, "ym", d);
+  assert.deepEqual(r.numbers, { estimate: "2026-12-001", invoice: "2026-12-001", receipt: "2027-01-001" });   // 領収書は受け取った日の年月
+  const again = G.assignDocNos(r.state, "ym", { estimate: "2026-12-10", invoice: "2026-12-11", receipt: "2027-01-05" });
+  assert.deepEqual(again.numbers, r.numbers);                                            // 誤字を直して作り直しても番号は飛ばない
+  let st = G.resetDocNos(again.state);                                                   // 「入力を消す」= 次の現場
+  assert.deepEqual(st.current, {}); assert.equal(st.counters["invoice:2026-12"], 1);
+  r = G.assignDocNos(st, "ym", { estimate: "2026-12-20", invoice: "2026-12-20" });
+  assert.equal(r.numbers.invoice, "2026-12-002"); assert.equal(r.numbers.estimate, "2026-12-002"); assert.equal(r.numbers.receipt, undefined);
+  r = G.assignDocNos(G.resetDocNos(r.state), "ym", { invoice: "2027-01-08" });
+  assert.equal(r.numbers.invoice, "2027-01-001");                                        // 月が変わると 001 から
+  const y = G.assignDocNos(G.resetDocNos(r.state), "y", { invoice: "2026-12-31" });
+  assert.equal(y.numbers.invoice, "2026-0001");                                          // 年ごとは4桁
+  const off = G.assignDocNos(y.state, "", d);
+  assert.deepEqual(off.numbers, {}); assert.deepEqual(off.state.current, {});            // 付けない
+  assert.equal(G.formatDocNo("ym", "2026-13-01x", 1), ""); assert.equal(G.formatDocNo("ym", "2026-12-01", 0), "");
+});
+t("0.13.0 書類番号: 付け方を変えると付け直す・壊れた保存は捨てる・続きの番号から始める", () => {
+  const r1 = G.assignDocNos(null, "ym", { invoice: "2026-12-10" });
+  const r2 = G.assignDocNos(r1.state, "y", { invoice: "2026-12-10" });
+  assert.equal(r2.numbers.invoice, "2026-0001");                                         // 年月ごと→年ごとに変えた時は付け直す
+  const bad = G.normalizeDocNoState('{"mode":"constructor","counters":{"invoice:2026-12":"x","evil":5,"receipt:2026":-1,"estimate:2026-12":7},"current":{"invoice":"<b>","estimate":"A-1","report":"r"}}');
+  assert.equal(bad.mode, ""); assert.deepEqual(bad.counters, { "estimate:2026-12": 7 }); assert.deepEqual(bad.current, { estimate: "A-1" });
+  assert.deepEqual(G.normalizeDocNoState("壊れた"), { format: 1, mode: "", counters: {}, current: {} });
+  const n = G.setNextDocNo(null, "ym", "invoice", "2026-12-10", "125");
+  assert.equal(n.next, "2026-12-125"); assert.deepEqual(n.notes, []);
+  assert.equal(G.assignDocNos(n.state, "ym", { invoice: "2026-12-10" }).numbers.invoice, "2026-12-125");
+  const down = G.setNextDocNo(G.assignDocNos(n.state, "ym", { invoice: "2026-12-10" }).state, "ym", "invoice", "2026-12-10", 3);
+  assert.ok(down.notes[0].includes("重なる"));                                           // 下げると重なることを知らせる(止めない)
+  assert.throws(() => G.setNextDocNo(null, "", "invoice", "2026-12-10", 5), /付け方/);
+  assert.throws(() => G.setNextDocNo(null, "ym", "report", "2026-12-10", 5), /種類/);
+  assert.throws(() => G.setNextDocNo(null, "ym", "invoice", "2026-12-10", "abc"), /次の番号/);
+  const full = G.assignDocNos(G.setNextDocNo(null, "ym", "invoice", "2026-12-10", 99999).state, "ym", { invoice: "2026-12-10" });
+  assert.equal(full.numbers.invoice, "2026-12-99999");
+  const over = G.assignDocNos(G.resetDocNos(full.state), "ym", { invoice: "2026-12-11" });
+  assert.equal(over.numbers.invoice, undefined); assert.ok(over.notes[0].includes("上限"));
+});
+t("0.13.0 書類番号の差し込み {{書類番号}}(見積・請求・領収)。日報には入れない・設定に残る・知らない名前にならない", () => {
+  const X = require("../xlsx_fill.js");
+  const out = G.fromMemo({ site: "山田様邸", date: "2026-12-10", memo: "クロス張替え 50㎡ @1000" }, ISSUER, { buyer: "山田" });
+  assert.equal(G.docData(out, {}, "invoice").fields.書類番号, "");                       // 付けない時は空
+  out.doc_nos = G.assignDocNos(null, "ym", { estimate: "2026-12-10", invoice: "2026-12-10", receipt: "2026-12-10" }).numbers;
+  assert.equal(G.docData(out, {}, "invoice").fields.書類番号, "2026-12-001");
+  assert.equal(G.docData(out, {}, "receipt").fields.書類番号, "2026-12-001");
+  assert.equal(G.docData(out, {}, "report").fields.書類番号, "");
+  assert.ok(X.FIELD_KEYS.includes("書類番号")); assert.ok(G.PAPER_FIELD_KEYS.includes("書類番号"));
+  const pt = G.paperTexts({ kind: "invoice", fields: [{ key: "書類番号", x: 150, y: 20 }] }, G.docData(out, {}, "invoice"));
+  assert.equal(pt.texts[0].text, "2026-12-001");
+  assert.equal(G.normalizeSettings({ doc_no: "ym" }).doc_no, "ym"); assert.equal(G.normalizeSettings({ doc_no: "toString" }).doc_no, "");
+  assert.equal(JSON.parse(G.exportSettings({ doc_no: "y" })).settings.doc_no, "y");
+});
+t("0.14.0 書類の台帳: 番号を付けた書類だけ載る・同じ番号は上書き・既入金と支払期限", () => {
+  const out = G.fromMemo({ site: "山田様邸", date: "2026-12-10", memo: "クロス張替え 50㎡ @1000\n着手金 20000円" }, ISSUER, { buyer: "山田", pay_terms: "eom:1" });
+  assert.deepEqual(G.ledgerRowsFrom(out, {}), []);                                        // 番号を付けない時は載せない
+  const nums = G.assignDocNos(null, "ym", { estimate: "2026-12-10", invoice: "2026-12-10", receipt: out.receipt.date }).numbers;
+  const rows = G.ledgerRowsFrom(out, nums);
+  assert.equal(rows.length, 3);
+  const inv = rows.find((r) => r.kind === "invoice");
+  assert.deepEqual([inv.no, inv.total, inv.paid, inv.amount, inv.due, inv.buyer, inv.site], ["2026-12-001", 55000, 20000, 35000, "2027-01-31", "山田", "山田様邸"]);
+  assert.equal(rows.find((r) => r.kind === "estimate").amount, 55000);                   // 見積は税込の合計
+  let lg = G.ledgerAdd(null, rows, "2026-12-11 10:50").ledger;
+  assert.equal(lg.rows.length, 3);
+  const out2 = G.fromMemo({ site: "山田様邸", date: "2026-12-10", memo: "クロス張替え 60㎡ @1000" }, ISSUER, { buyer: "山田" });
+  lg = G.ledgerAdd(lg, G.ledgerRowsFrom(out2, nums), "2026-12-11 11:00").ledger;          // 誤字を直して作り直した=同じ番号
+  assert.equal(lg.rows.length, 3);
+  const inv2 = lg.rows.find((r) => r.kind === "invoice");
+  assert.equal(inv2.amount, 66000); assert.equal(inv2.paid, 0); assert.equal(inv2.due, ""); assert.equal(inv2.made, "2026-12-11 11:00");
+  const nums2 = G.assignDocNos(G.resetDocNos(G.assignDocNos(null, "ym", { invoice: "2026-12-10" }).state), "ym", { invoice: "2026-12-20" }).numbers;
+  lg = G.ledgerAdd(lg, G.ledgerRowsFrom(out2, nums2)).ledger;                              // 次の現場=行が増える
+  assert.equal(lg.rows.length, 4);
+  const s = G.ledgerSummary(lg);
+  assert.deepEqual([s.count, s.estimate, s.invoice, s.receipt, s.invoiced], [4, 1, 2, 1, 132000]);
+});
+t("0.14.0 書類の台帳の CSV: Excel で開ける(BOM・CRLF)・並び順・期間・式に読まれる文字を止める", () => {
+  const lg = G.ledgerAdd(null, [
+    { kind: "invoice", no: "2026-12-002", date: "2026-12-20", buyer: "=HYPERLINK(\"x\")", site: "鈴木, 様邸", total: 11000, paid: 0, amount: 11000, due: "2027-01-31" },
+    { kind: "receipt", no: "2026-12-001", date: "2026-12-05", buyer: "+田中", site: "a\nb", total: 5500, paid: 0, amount: 5500 },
+    { kind: "estimate", no: "2026-12-001", date: "2026-12-05", buyer: "@佐藤", site: "-", total: 5500, paid: 0, amount: 5500 },
+  ], "2026-12-11 10:50").ledger;
+  const r = G.ledgerCsv(lg);
+  assert.equal(r.count, 3);
+  assert.ok(r.csv.startsWith("﻿書類,書類番号,日付,お客様,現場名,合計(税込),既入金,請求・領収の金額,支払期限,最後に作った日時\r\n"));
+  const lines = r.csv.slice(1).trim().split("\r\n");
+  assert.equal(lines.length, 4);
+  assert.ok(lines[1].startsWith("見積書,2026-12-001,2026-12-05,'@佐藤,'-,5500,,5500,,"));   // 同じ日は 見積→請求→領収。見積の既入金は空
+  assert.ok(lines[2].startsWith("領収書,2026-12-001,2026-12-05,'+田中,a b,5500,0,5500,,"));  // 改行は空白に
+  assert.equal(lines[3], "請求書,2026-12-002,2026-12-20,\"'=HYPERLINK(\"\"x\"\")\",\"鈴木, 様邸\",11000,0,11000,2027-01-31,2026-12-11 10:50");
+  assert.equal(G.ledgerCsv(lg, { from: "2026-12-10" }).count, 1);
+  assert.equal(G.ledgerCsv(lg, { to: "2026-12-05" }).count, 2);
+  assert.equal(G.ledgerCsv(lg, { from: "2027-01-01" }).count, 0);
+  assert.equal(G.ledgerCsv(lg, { from: "壊れた" }).count, 3);                              // 読めない期間は絞らない
+});
+t("0.14.0 書類の台帳: 壊れた保存は捨てる・同じ行は1つ・多すぎる時は古い行から外して知らせる", () => {
+  const bad = G.normalizeLedger('{"rows":[{"kind":"report","no":"2026-12-001","total":1,"amount":1},{"kind":"invoice","no":"<script>","total":1,"amount":1},{"kind":"invoice","no":"2026-12-001","total":"x","amount":1},{"kind":"invoice","no":"2026-12-001","date":"2026/12/01","total":100,"amount":100,"paid":"y","due":"明日"},{"kind":"invoice","no":"2026-12-001","total":200,"amount":200}]}');
+  assert.equal(bad.rows.length, 1);
+  assert.deepEqual([bad.rows[0].total, bad.rows[0].paid, bad.rows[0].date, bad.rows[0].due], [100, 0, "", ""]);
+  assert.deepEqual(G.normalizeLedger("壊れた"), { format: 1, rows: [] });
+  assert.deepEqual(G.normalizeLedger(null), { format: 1, rows: [] });
+  const many = [];
+  for (let i = 1; i <= G.LEDGER_MAX + 5; i++) many.push({ kind: "invoice", no: "2026-" + String(i).padStart(4, "0"), date: "2026-12-01", total: i, amount: i });
+  const r = G.ledgerAdd(null, many);
+  assert.equal(r.ledger.rows.length, G.LEDGER_MAX); assert.equal(r.ledger.rows[0].no, "2026-0006");
+  assert.ok(r.notes[0].includes("古い 5 件"));
+  assert.equal(G.VERSION, "0.14.0");
 });
 console.log(`genba tests ok: ${n}`);
