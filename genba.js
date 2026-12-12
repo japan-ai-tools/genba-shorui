@@ -2,7 +2,7 @@
    通信しない・標準の部品だけ。請求書の検査は jp-invoice-check と同じ決まり(JPInvoice)を使う。MIT・nexus-tools */
 (function (root) {
   "use strict";
-  var VERSION = "0.15.0";
+  var VERSION = "0.16.0";
   var MAX_ITEMS = 300;              // 1つの書類の品目の上限(大きすぎる入力で固まらないため)
   var MAX_YEN = 100000000000;       // 1行の金額の上限 1,000億円(打ち間違いを止める)
   var J = root.JPInvoice || (typeof require === "function" ? require("./jpinvoice_core.js") : null);
@@ -718,6 +718,61 @@
     return res;
   }
 
+  // ---- 0.16.0 入金のお願いの文(下書き)。台帳の入金日の無い請求書から、お客様に送る丁寧な文を作る ----
+  // このアプリは送らない(使う人が写して、メール・LINE・手紙で送る)。遅延損害金・法的な言い方は入れない。入金したかは判断しない
+  var REMIND_MAX = 20;
+  function ledgerReminder(ledger, nos, today, me) {
+    if (!isRealDate(today)) throw err("今日の日付が読めません。");
+    me = me || {};
+    var lg = normalizeLedger(ledger), list = (Array.isArray(nos) ? nos : [nos]).map(function (x) { return nfkc(x == null ? "" : x).trim(); }).filter(Boolean), seen = {}, rows = [];
+    if (!list.length) throw err("入金のお願いの文を作る請求書を選んでください。");
+    list.forEach(function (no) {
+      if (seen[no]) return; seen[no] = true;
+      var r = lg.rows.find(function (x) { return x.kind === "invoice" && x.no === no; });
+      if (!r) throw err("台帳に請求書 " + no + " がありません。");
+      if (r.paid_on) throw err("請求書 " + no + " には入金日 " + r.paid_on + " が付いています(入金のお願いは作りません)。");
+      if (r.amount <= 0) throw err("請求書 " + no + " は今回のご請求金額が0円です(全額を受け取り済み)。");
+      rows.push(r);
+    });
+    if (rows.length > REMIND_MAX) throw err("1通にまとめる請求書は " + REMIND_MAX + " 件までです。");
+    var buyer = rows[0].buyer;
+    if (!buyer) throw err("請求書 " + rows[0].no + " にお客様の名前がありません。");
+    rows.forEach(function (r) { if (r.buyer !== buyer) throw err("お客様が違う請求書(" + rows[0].no + " " + buyer + " と " + r.no + " " + (r.buyer || "名前なし") + ")は、別々の文にしてください。"); });
+    rows.sort(function (a, b) { return (a.due || "9999") < (b.due || "9999") ? -1 : (a.due || "9999") > (b.due || "9999") ? 1 : a.no < b.no ? -1 : a.no > b.no ? 1 : 0; });
+    var name = ledText(me.name, 60), bank = String(me.bank == null ? "" : me.bank).normalize("NFKC").replace(/[\u0000-\u0009\u000B-\u001F\u007F]/g, " ").trim().slice(0, 300), phone = ledText(me.phone, 40);
+    var overdue = rows.filter(function (r) { return r.due && r.due < today; }), notes = [], total = 0;
+    rows.forEach(function (r) { total += r.amount; });
+    var lead = overdue.length === rows.length ? "お支払期限を過ぎておりましたので" : overdue.length ? "お支払期限を過ぎたものがございましたので" : rows.every(function (r) { return r.due; }) ? "お支払期限が近づいてまいりましたので" : "ご請求から日が経っておりますので";
+    var lines = [honorific(buyer), "", "いつもお世話になっております。" + (name ? name + "です。" : ""), "",
+      "下記の請求書につきまして、" + lead + "、念のためご確認をお願いいたします。", ""];
+    rows.forEach(function (r) {
+      lines.push("・請求書番号 " + r.no + (r.date ? "(" + dateJa(r.date) + "付)" : "") + (r.site ? " " + r.site : ""));
+      lines.push("  ご請求金額 " + r.amount.toLocaleString("ja-JP") + "円" + (r.due ? "/お支払期限 " + dateJa(r.due) : ""));
+    });
+    if (rows.length > 1) lines.push("  合計 " + total.toLocaleString("ja-JP") + "円");
+    lines.push("");
+    if (bank) lines.push("お振込先: " + bank, "");
+    lines.push("行き違いでお支払いいただいておりましたら、ご容赦ください。");
+    lines.push("ご不明な点がございましたら、お気軽にご連絡ください。" + (phone ? "(電話 " + phone + ")" : ""));
+    lines.push("", "今後ともよろしくお願いいたします。");
+    if (name) lines.push("", name);
+    notes.push("送る前に、通帳で入金が無いことを確かめてください。このアプリは送りません(文を写して、メールなどで送ってください)。");
+    if (!overdue.length) notes.push("どの請求書もお支払期限を過ぎていません" + (rows.some(function (r) { return !r.due; }) ? "(期限の無い請求書を含みます)" : "") + "。");
+    if (!name) notes.push("自分の名前(屋号)が空です。文の最後に名前を書き足してください。");
+    if (!bank) notes.push("振込先が空です(自社の設定で入れると文に入ります)。");
+    var subject = (rows.length === 1 ? "請求書 " + rows[0].no : "請求書 " + rows.length + " 件") + " のお支払いのご確認" + (name ? "(" + name + ")" : "");
+    return {subject: subject, text: lines.join("\n") + "\n", buyer: buyer, nos: rows.map(function (r) { return r.no; }), total: total, overdue: overdue.length, notes: notes};
+  }
+  // 同じお客様の、期限を過ぎて入金日の無い請求書の番号(選んだ番号を先に)
+  function overdueNosFor(ledger, no, today) {
+    var lg = normalizeLedger(ledger); no = nfkc(no == null ? "" : no).trim();
+    var r = lg.rows.find(function (x) { return x.kind === "invoice" && x.no === no; });
+    if (!r) return [];
+    var d = ledgerDues(lg, today), out = [no];
+    d.overdue.forEach(function (o) { if (o.buyer === r.buyer && out.indexOf(o.no) < 0) out.push(o.no); });
+    return out;
+  }
+
   // ---- 0.6.0 紙の用紙に印字する時の配置(用紙の左上から mm)。端末の中と設定の JSON に残す ----
   var PAPERS = {A4: {w: 210, h: 297, label: "A4(210×297mm)"}, B5: {w: 182, h: 257, label: "B5(182×257mm)"}};
   var PAPER_ITEM_KEYS = ["No", "品名", "数量", "単位", "単価", "金額", "税率"];
@@ -768,7 +823,7 @@
   }
 
   var api = {VERSION: VERSION, MAX_ITEMS: MAX_ITEMS, parseLine: parseLine, parseMemo: parseMemo, parseQty: parseQty, parseYen: parseYen, qtyText: qtyText,
-    lineAmount: lineAmount, PCT_BASES: PCT_BASES, CATEGORIES: CATEGORIES, FIVE_ITEMS: FIVE_ITEMS, FIVE_MODES: FIVE_MODES, breakdown: breakdown, breakdownText: breakdownText, breakdownNotices: breakdownNotices, makeReport: makeReport, makeEstimate: makeEstimate, makeInvoice: makeInvoice, makeReceipt: makeReceipt, stampDuty: stampDuty, DOCNO_MODES: DOCNO_MODES, docNoPeriod: docNoPeriod, formatDocNo: formatDocNo, normalizeDocNoState: normalizeDocNoState, assignDocNos: assignDocNos, resetDocNos: resetDocNos, setNextDocNo: setNextDocNo, LEDGER_MAX: LEDGER_MAX, LEDGER_COLS: LEDGER_COLS, normalizeLedger: normalizeLedger, ledgerRowsFrom: ledgerRowsFrom, ledgerAdd: ledgerAdd, ledgerCsv: ledgerCsv, ledgerSummary: ledgerSummary, ledgerSetPaid: ledgerSetPaid, ledgerDues: ledgerDues, isRealDate: isRealDate, parseTerms: parseTerms, termsLabel: termsLabel, dueDate: dueDate, TERMS: TERMS, totalsByRate: totalsByRate, fromMemo: fromMemo, fromSpeech: fromSpeech, kanjiToInt: kanjiToInt,
+    lineAmount: lineAmount, PCT_BASES: PCT_BASES, CATEGORIES: CATEGORIES, FIVE_ITEMS: FIVE_ITEMS, FIVE_MODES: FIVE_MODES, breakdown: breakdown, breakdownText: breakdownText, breakdownNotices: breakdownNotices, makeReport: makeReport, makeEstimate: makeEstimate, makeInvoice: makeInvoice, makeReceipt: makeReceipt, stampDuty: stampDuty, DOCNO_MODES: DOCNO_MODES, docNoPeriod: docNoPeriod, formatDocNo: formatDocNo, normalizeDocNoState: normalizeDocNoState, assignDocNos: assignDocNos, resetDocNos: resetDocNos, setNextDocNo: setNextDocNo, LEDGER_MAX: LEDGER_MAX, LEDGER_COLS: LEDGER_COLS, normalizeLedger: normalizeLedger, ledgerRowsFrom: ledgerRowsFrom, ledgerAdd: ledgerAdd, ledgerCsv: ledgerCsv, ledgerSummary: ledgerSummary, ledgerSetPaid: ledgerSetPaid, ledgerDues: ledgerDues, ledgerReminder: ledgerReminder, overdueNosFor: overdueNosFor, REMIND_MAX: REMIND_MAX, isRealDate: isRealDate, parseTerms: parseTerms, termsLabel: termsLabel, dueDate: dueDate, TERMS: TERMS, totalsByRate: totalsByRate, fromMemo: fromMemo, fromSpeech: fromSpeech, kanjiToInt: kanjiToInt,
     COLUMNS: COLUMNS, COLUMNS_REQUIRED: COLUMNS_REQUIRED, defaultSettings: defaultSettings, normalizeSettings: normalizeSettings, migrateCompany: migrateCompany, exportSettings: exportSettings, importSettings: importSettings,
     KIND_TITLE: KIND_TITLE, docData: docData, dateJa: dateJa, PAPERS: PAPERS, PAPER_ITEM_KEYS: PAPER_ITEM_KEYS, PAPER_FIELD_KEYS: FIELD_KEYS_ALL(), defaultPaper: defaultPaper, normalizePaper: normalizePaper, serializePaper: serializePaper, paperTexts: paperTexts};
   if (typeof module !== "undefined" && module.exports) module.exports = api; else root.Genba = api;
