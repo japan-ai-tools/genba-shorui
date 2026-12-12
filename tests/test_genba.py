@@ -156,6 +156,15 @@ class TestLedger(unittest.TestCase):
         self.assertIn("G.ledgerDues(raw, todayText())", page)
         self.assertIn("入金したかは、このアプリは判断しません", page)
 
+    def test_reminder_panel(self):
+        """0.16.0: 入金のお願いの文(下書き)。送らない・写すだけ"""
+        page = build.build()
+        for i in ("ledger-remind", "ledger-remind-all", "ledger-remind-text", "ledger-remind-copy"):
+            self.assertIn(f'id="{i}"', page, i)
+        self.assertIn("G.ledgerReminder(raw, nos, todayText()", page)
+        self.assertIn("このアプリは送りません", page)
+        self.assertNotRegex(page, r"mailto:|sms:|line\.me")       # 送り先を開かない(写すだけ)
+
 
 if __name__ == "__main__":
     unittest.main()
