@@ -764,6 +764,57 @@ t("0.15.0 期限を過ぎた未入金を上に出す: 入金日の無い請求�
   assert.equal(G.ledgerDues(lg, "2027-02-01").overdue[3].days, 1);
   assert.deepEqual(G.ledgerDues(null, "2026-12-21").overdue, []);
   assert.throws(() => G.ledgerDues(lg, "きょう"), /今日/);
-  assert.equal(G.VERSION, "0.15.0");
+});
+t("0.16.0 入金のお願いの文: 入金日の無い請求書だけ・番号と金額と期限と振込先・送らない・同じお客様だけまとめる", () => {
+  const lg = G.ledgerAdd(null, [
+    { kind: "invoice", no: "2026-11-001", date: "2026-11-01", buyer: "山田", site: "山田様邸 浴室", total: 55000, paid: 20000, amount: 35000, due: "2026-11-30" },
+    { kind: "invoice", no: "2026-10-001", date: "2026-10-01", buyer: "山田", site: "山田様邸 外壁", total: 22000, amount: 22000, due: "2026-10-31" },
+    { kind: "invoice", no: "2026-12-001", date: "2026-12-01", buyer: "山田", total: 11000, amount: 11000, due: "2027-01-31" },
+    { kind: "invoice", no: "2026-11-002", date: "2026-11-05", buyer: "鈴木工務店 御中", total: 33000, amount: 33000, due: "2026-11-30" },
+    { kind: "invoice", no: "2026-11-003", date: "2026-11-06", buyer: "山田", total: 44000, amount: 44000, due: "2026-11-30", paid_on: "2026-11-28" },
+    { kind: "invoice", no: "2026-11-004", date: "2026-11-07", buyer: "山田", total: 7700, paid: 7700, amount: 0, due: "2026-11-30" },
+    { kind: "invoice", no: "2026-12-002", date: "2026-12-02", buyer: "", total: 1100, amount: 1100, due: "" },
+  ]).ledger;
+  const me = { name: "見本 田中内装", bank: "○○銀行 ○○支店 普通 1234567 タナカ タロウ", phone: "090-0000-0000" };
+  const r = G.ledgerReminder(lg, "２０２６-11-001", "2026-12-21", me);                  // 全角の番号も読む
+  assert.equal(r.subject, "請求書 2026-11-001 のお支払いのご確認(見本 田中内装)");
+  assert.ok(r.text.startsWith("山田 様\n\nいつもお世話になっております。見本 田中内装です。"));
+  assert.ok(r.text.includes("お支払期限を過ぎておりましたので、念のためご確認をお願いいたします。"));
+  assert.ok(r.text.includes("・請求書番号 2026-11-001(2026年11月1日付) 山田様邸 浴室\n  ご請求金額 35,000円/お支払期限 2026年11月30日"));   // 着手金を引いた今回のご請求金額
+  assert.ok(r.text.includes("お振込先: ○○銀行 ○○支店 普通 1234567 タナカ タロウ"));
+  assert.ok(r.text.includes("行き違いでお支払いいただいておりましたら、ご容赦ください。"));
+  assert.ok(r.text.includes("(電話 090-0000-0000)")); assert.ok(r.text.trimEnd().endsWith("見本 田中内装"));
+  assert.ok(!/損害金|法的|訴|督促/.test(r.text));                                         // 強い言い方を入れない
+  assert.ok(r.notes[0].includes("このアプリは送りません")); assert.equal(r.overdue, 1); assert.equal(r.total, 35000);
+  assert.ok(!r.text.includes("合計"));                                                       // 1件の時は合計の行なし
+  // 同じお客様の期限を過ぎた請求書をまとめる(選んだ番号を先に・入金日あり・0円・期限前は入れない)
+  const nos = G.overdueNosFor(lg, "2026-11-001", "2026-12-21");
+  assert.deepEqual(nos, ["2026-11-001", "2026-10-001"]);
+  const m = G.ledgerReminder(lg, nos, "2026-12-21", me);
+  assert.deepEqual(m.nos, ["2026-10-001", "2026-11-001"]);                                   // 古い期限から並べる
+  assert.ok(m.text.includes("  合計 57,000円")); assert.equal(m.subject, "請求書 2 件 のお支払いのご確認(見本 田中内装)");
+  assert.ok(m.text.indexOf("2026-10-001") < m.text.indexOf("2026-11-001"));
+  // 期限前だけ・混ざる・期限なし
+  const early = G.ledgerReminder(lg, "2026-12-001", "2026-12-21", me);
+  assert.ok(early.text.includes("お支払期限が近づいてまいりましたので")); assert.ok(early.notes.some((x) => x.includes("過ぎていません")));
+  assert.ok(G.ledgerReminder(lg, ["2026-11-001", "2026-12-001"], "2026-12-21", me).text.includes("お支払期限を過ぎたものがございましたので"));
+  // 御中はそのまま・名前と振込先が空なら知らせる
+  const corp = G.ledgerReminder(lg, "2026-11-002", "2026-12-21", {});
+  assert.ok(corp.text.startsWith("鈴木工務店 御中\n")); assert.ok(!corp.text.includes("お振込先"));
+  assert.ok(corp.notes.some((x) => x.includes("自分の名前"))); assert.ok(corp.notes.some((x) => x.includes("振込先が空")));
+  assert.equal(corp.subject, "請求書 2026-11-002 のお支払いのご確認");
+  // 止める: 入金日あり・0円・無い番号・見積書・お客様が違う・名前なし・空・今日が読めない
+  assert.throws(() => G.ledgerReminder(lg, "2026-11-003", "2026-12-21", me), /入金日 2026-11-28/);
+  assert.throws(() => G.ledgerReminder(lg, "2026-11-004", "2026-12-21", me), /0円/);
+  assert.throws(() => G.ledgerReminder(lg, "2026-11-099", "2026-12-21", me), /ありません/);
+  assert.throws(() => G.ledgerReminder(lg, ["2026-11-001", "2026-11-002"], "2026-12-21", me), /別々の文/);
+  assert.throws(() => G.ledgerReminder(lg, "2026-12-002", "2026-12-21", me), /お客様の名前/);
+  assert.throws(() => G.ledgerReminder(lg, [], "2026-12-21", me), /選んで/);
+  assert.throws(() => G.ledgerReminder(lg, "2026-11-001", "きょう", me), /今日/);
+  assert.deepEqual(G.overdueNosFor(lg, "2026-11-099", "2026-12-21"), []);
+  // 多すぎる時は止める
+  const many = G.ledgerAdd(null, Array.from({ length: 21 }, (_, i) => ({ kind: "invoice", no: "2026-0" + String(i + 1).padStart(3, "0"), date: "2026-01-01", buyer: "A", total: 100, amount: 100, due: "2026-01-31" }))).ledger;
+  assert.throws(() => G.ledgerReminder(many, G.overdueNosFor(many, "2026-0001", "2026-12-21"), "2026-12-21", me), /20 件まで/);
+  assert.equal(G.VERSION, "0.16.0");
 });
 console.log(`genba tests ok: ${n}`);
