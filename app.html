@@ -102,6 +102,11 @@ body.p-paper #paper-print{display:block;position:relative;overflow:hidden;color:
 <div id="ledger-box"><p class="small" id="ledger-sum">書類の台帳: まだありません(書類番号を付けて書類を作ると、1行ずつ残ります)</p>
 <div id="ledger-due" class="small" aria-live="polite"></div>
 <div class="row3" id="ledger-paid-box"><label>入金のあった請求書 <select id="ledger-inv"><option value="">(請求書がありません)</option></select></label><label>入金した日 <input id="ledger-paid" type="date"></label><label>&nbsp;<button class="sub" id="ledger-paid-set" type="button">入金日を付ける</button></label></div>
+<div id="ledger-remind-box"><p style="margin:4px 0"><button class="sub" id="ledger-remind" type="button">選んだ請求書の入金のお願いの文を作る</button></p>
+<label style="display:flex;align-items:center;gap:8px;margin:4px 0"><input id="ledger-remind-all" type="checkbox" checked style="width:auto;margin:0"> 同じお客様の、期限を過ぎた請求書もまとめる</label>
+<textarea id="ledger-remind-text" readonly style="min-height:9em" placeholder="ここに、お客様に送る丁寧な文(下書き)が出ます"></textarea>
+<p style="margin:4px 0"><button class="sub" id="ledger-remind-copy" type="button">文を写す</button></p>
+<p class="small">入金日の無い請求書から、番号・金額・お支払期限・振込先を入れた「お支払いのご確認」の文を作ります。<b>このアプリは送りません</b>(写して、メール・LINE などで送ってください)。送る前に通帳で入金が無いことを確かめてください。遅延の損害金などの言い方は入れません。</p></div>
 <p class="small">通帳で入金を確かめたら、その請求書に入金日を付けてください。付けていない請求書のうち、お支払期限を過ぎたものを上に出します(入金したかは、このアプリは判断しません)。日付を空にして押すと入金日を外せます。</p>
 <div class="row3"><label>いつから <input id="ledger-from" type="date"></label><label>いつまで <input id="ledger-to" type="date"></label><label>&nbsp;<button class="sub" id="ledger-csv" type="button">台帳を CSV で書き出す</button></label></div>
 <p style="margin:4px 0"><button class="sub" id="ledger-clear" type="button">台帳を空にする</button></p>
@@ -346,6 +351,25 @@ body.p-paper #paper-print{display:block;position:relative;overflow:hidden;color:
       showLedger(); $("ledger-inv").value = no;
       $("ledger-msg").textContent = (r.row.paid_on ? "請求書 " + no + " に入金日 " + r.row.paid_on + " を付けました。" : "請求書 " + no + " の入金日を外しました。") + (r.notes.length ? " " + r.notes.join(" ") : "");
     } catch (e) { $("ledger-msg").textContent = e.message; }
+  });
+  // 0.16.0 入金のお願いの文(下書き)。送らない・写すだけ
+  $("ledger-remind").addEventListener("click", function () {
+    var no = $("ledger-inv").value, raw = readStore(LKEY);
+    if (!no) { $("ledger-msg").textContent = "文を作る請求書がありません(書類番号を付けて請求書を作ってください)。"; return; }
+    try {
+      var nos = $("ledger-remind-all").checked ? G.overdueNosFor(raw, no, todayText()) : [no];
+      var r = G.ledgerReminder(raw, nos, todayText(), {name: settings.name || $("issuer").value, bank: settings.bank, phone: settings.phone});
+      $("ledger-remind-text").value = "件名: " + r.subject + "\n\n" + r.text;
+      $("ledger-msg").textContent = "請求書 " + r.nos.join("・") + "(合計 " + yen(r.total) + ")の文を作りました。" + r.notes.join(" ");
+    } catch (e) { $("ledger-remind-text").value = ""; $("ledger-msg").textContent = e.message; }
+  });
+  $("ledger-remind-copy").addEventListener("click", function () {
+    var ta = $("ledger-remind-text"), v = ta.value;
+    if (!v) { $("ledger-msg").textContent = "先に「入金のお願いの文を作る」を押してください。"; return; }
+    var done = function () { $("ledger-msg").textContent = "文を写しました。メールなどに貼り付けて、確かめてから送ってください。"; };
+    var fallback = function () { ta.focus(); ta.select(); try { if (document.execCommand("copy")) { done(); return; } } catch (e) { /* なし */ } $("ledger-msg").textContent = "写せませんでした。文を長押し(または選んで)写してください。"; };
+    try { if (navigator.clipboard && window.isSecureContext) { navigator.clipboard.writeText(v).then(done, fallback); return; } } catch (e) { /* なし */ }
+    fallback();
   });
   $("ledger-csv").addEventListener("click", function () {
     var from = $("ledger-from").value, to = $("ledger-to").value;
