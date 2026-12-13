@@ -165,6 +165,25 @@ class TestLedger(unittest.TestCase):
         self.assertIn("このアプリは送りません", page)
         self.assertNotRegex(page, r"mailto:|sms:|line\.me")       # 送り先を開かない(写すだけ)
 
+    def test_ledger_receipt_panel(self):
+        """0.17.0: 入金日を付けた請求書から領収書。書類の下に出し、印刷・画像は同じボタン。印刷の時はほかの書類を隠す"""
+        page = build.build()
+        for i in ("ledger-receipt", "ledger-rc-proviso", "ledger-docs"):
+            self.assertIn(f'id="{i}"', page, i)
+        self.assertIn("G.ledgerReceipt(readStore(LKEY), no,", page)
+        self.assertIn("body.p-lreceipt .doc:not(#d-lreceipt)", page)
+        self.assertIn('$("ledger-docs").addEventListener("click", onDocClick)', page)
+        self.assertIn("lreceipt: \"領収書\"", page)
+
+    def test_ledger_receipt_status(self):
+        """0.18.0: 入金日はあるが領収書をまだ作っていない請求書を台帳の上に出し、選ぶ欄にも「領収書まだ」・領収書番号を出す"""
+        page = build.build()
+        self.assertIn("G.ledgerReceiptStatus(raw)", page)
+        self.assertIn("領収書をまだ作っていない請求書", page)
+        self.assertIn("・領収書まだ", page)
+        self.assertIn("渡すかはご自身で決めてください", page)
+        self.assertIn('"もとの請求書番号", "領収書番号"]', page)
+
 
 if __name__ == "__main__":
     unittest.main()
