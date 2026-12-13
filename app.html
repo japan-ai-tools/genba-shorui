@@ -51,7 +51,7 @@ ul.cols li span{flex:1}ul.cols input{width:auto}ul.cols button{margin:2px 0;padd
 .pf small{display:block;color:#7a8595;font-size:.75em}
 #paper-sel{min-height:2.2em}
 #paper-print{display:none}
-@media print{.noprint,details.panel{display:none!important}body.p-report .doc:not(#d-report),body.p-estimate .doc:not(#d-estimate),body.p-invoice .doc:not(#d-invoice),body.p-receipt .doc:not(#d-receipt){display:none}.doc{border:none}
+@media print{.noprint,details.panel{display:none!important}body.p-report .doc:not(#d-report),body.p-estimate .doc:not(#d-estimate),body.p-invoice .doc:not(#d-invoice),body.p-receipt .doc:not(#d-receipt),body.p-lreceipt .doc:not(#d-lreceipt){display:none}.doc{border:none}
 body.p-paper{padding:0;margin:0;max-width:none;background:#fff}body.p-paper>*:not(#paper-print){display:none!important}
 body.p-paper #paper-print{display:block;position:relative;overflow:hidden;color:#000}#paper-print span{position:absolute;white-space:nowrap;line-height:1;font-family:'Hiragino Mincho ProN','Yu Mincho','MS Mincho',serif}
 #paper-print span.r{transform:translateX(-100%)}#paper-print i{position:absolute;border:0 solid #000}}
@@ -87,6 +87,7 @@ body.p-paper #paper-print{display:block;position:relative;overflow:hidden;color:
 </div>
 
 <div id="docs"></div>
+<div id="ledger-docs" aria-live="polite"></div>
 
 <div id="due-alert" class="noprint small" aria-live="polite"></div>
 <details class="panel noprint" id="settings-box">
@@ -107,10 +108,13 @@ body.p-paper #paper-print{display:block;position:relative;overflow:hidden;color:
 <textarea id="ledger-remind-text" readonly style="min-height:9em" placeholder="ここに、お客様に送る丁寧な文(下書き)が出ます"></textarea>
 <p style="margin:4px 0"><button class="sub" id="ledger-remind-copy" type="button">文を写す</button></p>
 <p class="small">入金日の無い請求書から、番号・金額・お支払期限・振込先を入れた「お支払いのご確認」の文を作ります。<b>このアプリは送りません</b>(写して、メール・LINE などで送ってください)。送る前に通帳で入金が無いことを確かめてください。遅延の損害金などの言い方は入れません。</p></div>
+<div id="ledger-rc-box"><label>領収書の但し書き(空なら「現場名 工事代金として」) <input id="ledger-rc-proviso" maxlength="60" placeholder="例: 2階 内装工事代金として"></label>
+<p style="margin:4px 0"><button class="sub" id="ledger-receipt" type="button">選んだ請求書の領収書を作る(受け取った日=入金日)</button></p>
+<p class="small">入金日を付けた請求書から、金額・お客様・現場名を打ち直さずに領収書を作ります(書類の下に出ます)。番号を付ける設定なら領収書番号を付けて台帳に残し、同じ請求書から作り直しても同じ番号のままです。収入印紙は目安だけで、貼るかは使う人が決めます。</p></div>
 <p class="small">通帳で入金を確かめたら、その請求書に入金日を付けてください。付けていない請求書のうち、お支払期限を過ぎたものを上に出します(入金したかは、このアプリは判断しません)。日付を空にして押すと入金日を外せます。</p>
 <div class="row3"><label>いつから <input id="ledger-from" type="date"></label><label>いつまで <input id="ledger-to" type="date"></label><label>&nbsp;<button class="sub" id="ledger-csv" type="button">台帳を CSV で書き出す</button></label></div>
 <p style="margin:4px 0"><button class="sub" id="ledger-clear" type="button">台帳を空にする</button></p>
-<p class="small">番号を付けた見積書・請求書・領収書を作るたびに、この端末の中の台帳に残ります(同じ番号で作り直すと上書き)。Excel で開ける CSV にして、入金の照らし合わせや控えに使えます。入金済みかは判断しません(通帳と合わせてください)。外には送りません。</p>
+<p class="small">番号を付けた見積書・請求書・領収書を作るたびに、この端末の中の台帳に残ります(同じ番号で作り直すと上書き)。Excel で開ける CSV にして、入金の照らし合わせや控えに使えます(領収書の行には もとの請求書番号、請求書の行には その請求書の領収書番号も入ります)。入金済みかは判断しません(通帳と合わせてください)。外には送りません。</p>
 <p class="small" id="ledger-msg"></p></div>
 <label>書類の下に入れる一言 <textarea id="set-footer" style="min-height:3em" placeholder="例: いつもありがとうございます。お支払いは月末締め翌月末払いでお願いします。"></textarea></label>
 <div class="imgpick"><span>ロゴ</span><img id="set-logo-view" alt="ロゴ" hidden><label class="filebtn">画像を選ぶ<input id="set-logo" class="vh" type="file" accept="image/*"></label><button class="sub" id="set-logo-clear" type="button">消す</button></div>
@@ -278,18 +282,21 @@ body.p-paper #paper-print{display:block;position:relative;overflow:hidden;color:
     h.push("<p class='noprint'><button class='sub' data-print='invoice'>請求書を印刷・PDF</button> <button class='sub' data-png='invoice'>請求書を画像で保存</button></p></div>");
 
     // 0.12.0 領収書: 請求書の「今回のご請求金額」をそのまま流す。収入印紙は目安だけ(貼るかは使う人が決める)
-    var rc = out.receipt;
-    if (rc) {
-      h.push("<div class='doc' id='d-receipt'" + ac + "><h2>領収書</h2>" + docNoLine("receipt", out) + docHead("receipt") + "<p>" + esc(honor(rc.buyer) || "(宛名なし)") + " / " + esc(G.dateJa(rc.date)) + "</p>");
-      h.push("<p class='rc-amount'><b>金額 " + yen(rc.amount) + "</b></p><p>但し " + esc(rc.proviso) + "<br>上記の金額を正に領収いたしました。</p>");
-      if (rc.by_rate.length) h.push("<table>" + totalsRows(rc.by_rate) + "</table><p class='small'>※は軽減税率対象</p>");
-      if (rc.stamp.needed) h.push("<div class='stamp'>収入印紙</div>");
-      h.push(docFoot());
-      h.push("<div class='box noprint " + (rc.stamp.needed ? "warn" : "ok") + "'><b>領収書のお知らせ(止めません)</b><ul>" + rc.notes.map(function (m) { return "<li>" + esc(m) + "</li>"; }).join("") + "</ul></div>");
-      h.push("<p class='noprint'><button class='sub' data-print='receipt'>領収書を印刷・PDF</button> <button class='sub' data-png='receipt'>領収書を画像で保存</button></p></div>");
-    }
+    if (out.receipt) h.push(receiptHtml(out.receipt, "receipt", docNoLine("receipt", out)));
     if (out.doc_no_notes && out.doc_no_notes.length) h.push(box("warn noprint", out.doc_no_notes.map(esc).join("<br>")));
     $("docs").innerHTML = h.join("\n");
+  }
+  // 0.17.0 領収書の書類(下書きから・台帳の請求書から、の両方で使う)
+  function receiptHtml(rc, key, noLine) {
+    var ac = " style='--accent-doc:" + settings.accent + "'", h = [];
+    h.push("<div class='doc' id='d-" + key + "'" + ac + "><h2>領収書</h2>" + noLine + docHead("receipt") + "<p>" + esc(honor(rc.buyer) || "(宛名なし)") + " / " + esc(G.dateJa(rc.date)) + "</p>");
+    h.push("<p class='rc-amount'><b>金額 " + yen(rc.amount) + "</b></p><p>但し " + esc(rc.proviso) + "<br>上記の金額を正に領収いたしました。</p>");
+    if (rc.by_rate.length) h.push("<table>" + totalsRows(rc.by_rate) + "</table><p class='small'>※は軽減税率対象</p>");
+    if (rc.stamp.needed) h.push("<div class='stamp'>収入印紙</div>");
+    h.push(docFoot());
+    h.push("<div class='box noprint " + (rc.stamp.needed ? "warn" : "ok") + "'><b>領収書のお知らせ(止めません)</b><ul>" + rc.notes.map(function (m) { return "<li>" + esc(m) + "</li>"; }).join("") + "</ul></div>");
+    h.push("<p class='noprint'><button class='sub' data-print='" + key + "'>領収書を印刷・PDF</button> <button class='sub' data-png='" + key + "'>領収書を画像で保存</button></p></div>");
+    return h.join("");
   }
   function make() {
     $("msg").innerHTML = "";
@@ -326,19 +333,22 @@ body.p-paper #paper-print{display:block;position:relative;overflow:hidden;color:
   function yen(v) { return v.toLocaleString("ja-JP") + "円"; }
   function showLedger() {
     var raw = readStore(LKEY), s = G.ledgerSummary(raw);
-    $("ledger-sum").textContent = s.count ? "書類の台帳: " + s.count + " 件(見積書 " + s.estimate + "・請求書 " + s.invoice + "・領収書 " + s.receipt + ")/請求書の金額の合計 " + yen(s.invoiced) + "/入金日の無い請求書 " + s.unpaid + " 件 " + yen(s.unpaid_total) : "書類の台帳: まだありません(書類番号を付けて書類を作ると、1行ずつ残ります)";
+    $("ledger-sum").textContent = s.count ? "書類の台帳: " + s.count + " 件(見積書 " + s.estimate + "・請求書 " + s.invoice + "・領収書 " + s.receipt + ")/請求書の金額の合計 " + yen(s.invoiced) + "/入金日の無い請求書 " + s.unpaid + " 件 " + yen(s.unpaid_total) + (s.no_receipt ? "/領収書まだ " + s.no_receipt + " 件" : "") : "書類の台帳: まだありません(書類番号を付けて書類を作ると、1行ずつ残ります)";
     // 0.15.0 期限を過ぎた未入金(使う人が入金日を付けていない請求書)を上に出す
     var d = G.ledgerDues(raw, todayText()), h = "";
     var line = function (o, tail) { return "<li>" + esc(o.no) + " " + esc(o.buyer || "(お客様なし)") + (o.site ? "・" + esc(o.site) : "") + " " + esc(yen(o.amount)) + tail + "</li>"; };
     if (d.overdue.length) h += "<div class='box ng'><b>お支払期限を過ぎて入金日の無い請求書 " + d.overdue.length + " 件 " + esc(yen(d.overdue_total)) + "</b><ul>" + d.overdue.map(function (o) { return line(o, "(期限 " + esc(o.due) + "・" + o.days + " 日過ぎ)"); }).join("") + "</ul></div>";
     if (d.open.length) h += "<p>期限前で入金日の無い請求書 " + d.open.length + " 件 " + esc(yen(d.open_total)) + "(いちばん近い期限 " + esc(d.open[0].due) + ")</p>";
     if (d.nodue.length) h += "<p>お支払期限の無い請求書で入金日の無いもの " + d.nodue.length + " 件 " + esc(yen(d.nodue_total)) + "</p>";
+    // 0.18.0 入金日はあるが、まだ領収書を作っていない請求書(渡すかは使う人が決める)
+    var rs = G.ledgerReceiptStatus(raw);
+    if (rs.pending.length) h += "<div class='box' id='ledger-norc'><b>入金日はあるが、領収書をまだ作っていない請求書 " + rs.pending.length + " 件 " + esc(yen(rs.pending_total)) + "</b><ul>" + rs.pending.slice(0, 20).map(function (o) { return line(o, "(入金日 " + esc(o.paid_on) + ")"); }).join("") + "</ul>" + (rs.pending.length > 20 ? "<p>ほか " + (rs.pending.length - 20) + " 件</p>" : "") + "<p>下の「入金のあった請求書」で選び「選んだ請求書の領収書を作る」で作れます(振込で領収書の要らないお客様もいます。渡すかはご自身で決めてください)。</p></div>";
     $("ledger-due").innerHTML = h;
     $("due-alert").innerHTML = d.overdue.length ? "<div class='box ng'>お支払期限を過ぎて入金日の無い請求書が " + d.overdue.length + " 件(合計 " + esc(yen(d.overdue_total)) + ")あります。「自社の設定」の書類の台帳で確かめ、入金があれば入金日を付けてください。</div>" : "";
     if (!$("ledger-paid").value) $("ledger-paid").value = todayText();
     var lg = G.normalizeLedger(raw), sel = $("ledger-inv"), keep = sel.value, opts = "";
     var invs = lg.rows.filter(function (r) { return r.kind === "invoice"; }).sort(function (a, b) { return (a.paid_on ? 1 : 0) - (b.paid_on ? 1 : 0) || (a.date < b.date ? 1 : a.date > b.date ? -1 : 0); });
-    invs.forEach(function (r) { opts += "<option value='" + esc(r.no) + "'>" + esc(r.no + " " + (r.buyer || "") + " " + yen(r.amount) + (r.paid_on ? "(入金日 " + r.paid_on + ")" : "(入金日なし)")) + "</option>"; });
+    invs.forEach(function (r) { var rcs = rs.by_invoice[r.no] || []; opts += "<option value='" + esc(r.no) + "'>" + esc(r.no + " " + (r.buyer || "") + " " + yen(r.amount) + (r.paid_on ? "(入金日 " + r.paid_on + (rcs.length ? "・領収書 " + rcs.join("・") : r.amount > 0 ? "・領収書まだ" : "") + ")" : "(入金日なし)")) + "</option>"; });
     sel.innerHTML = opts || "<option value=''>(請求書がありません)</option>";
     if (keep && invs.some(function (r) { return r.no === keep; })) sel.value = keep;
   }
@@ -362,6 +372,22 @@ body.p-paper #paper-print{display:block;position:relative;overflow:hidden;color:
       $("ledger-remind-text").value = "件名: " + r.subject + "\n\n" + r.text;
       $("ledger-msg").textContent = "請求書 " + r.nos.join("・") + "(合計 " + yen(r.total) + ")の文を作りました。" + r.notes.join(" ");
     } catch (e) { $("ledger-remind-text").value = ""; $("ledger-msg").textContent = e.message; }
+  });
+  // 0.17.0 入金日を付けた請求書から領収書を作る(受け取った日=入金日)。番号は台帳の中で数え、下書きの番号は動かさない
+  $("ledger-receipt").addEventListener("click", function () {
+    var no = $("ledger-inv").value, dst = $("ledger-docs");
+    if (!no) { $("ledger-msg").textContent = "領収書を作る請求書がありません(書類番号を付けて請求書を作ってください)。"; return; }
+    try {
+      var r = G.ledgerReceipt(readStore(LKEY), no, {doc_no: settings.doc_no, doc_no_state: docNoState(), issuer: {name: $("issuer").value, registration_number: $("regno").value}, proviso: $("ledger-rc-proviso").value, made: nowText()});
+      if (r.no) {
+        if (r.doc_no_state) writeStore(NKEY, JSON.stringify(r.doc_no_state));
+        if (!writeStore(LKEY, JSON.stringify(r.ledger))) r.notes.push("この端末では書類の台帳を保存できませんでした。");
+      }
+      dst.innerHTML = receiptHtml(r.receipt, "lreceipt", r.no ? "<p class='small docno'>領収書番号 " + esc(r.no) + "</p>" : "") + (r.notes.length ? box("warn noprint", r.notes.map(esc).join("<br>")) : "");
+      showLedger(); $("ledger-inv").value = no;
+      $("ledger-msg").textContent = "請求書 " + no + " の領収書" + (r.no ? "(領収書番号 " + r.no + ")" : "") + "を書類の下に作りました。" + r.notes.join(" ");
+      if (dst.scrollIntoView) dst.scrollIntoView({block: "start"});
+    } catch (e) { dst.innerHTML = ""; $("ledger-msg").textContent = e.message; }
   });
   $("ledger-remind-copy").addEventListener("click", function () {
     var ta = $("ledger-remind-text"), v = ta.value;
@@ -467,7 +493,7 @@ body.p-paper #paper-print{display:block;position:relative;overflow:hidden;color:
     });
     return cv;
   }
-  var PNG_NAME = {report: "日報", estimate: "見積書", invoice: "請求書", receipt: "領収書"};
+  var PNG_NAME = {report: "日報", estimate: "見積書", invoice: "請求書", receipt: "領収書", lreceipt: "領収書"};
   function savePng(k) {
     var el = $("d-" + k); if (!el) return;
     var cv = docToCanvas(el), name = PNG_NAME[k] + "_" + ($("date").value || "") + ".png";
@@ -478,14 +504,16 @@ body.p-paper #paper-print{display:block;position:relative;overflow:hidden;color:
       setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
     }, "image/png");
   }
-  $("docs").addEventListener("click", function (ev) {
+  function onDocClick(ev) {
     var g = ev.target.getAttribute && function (n) { return ev.target.getAttribute(n); };
     if (!g) return;
     if (g("data-png")) { savePng(g("data-png")); return; }
     var k = g("data-print");
     if (!k) return;
     document.body.className = "p-" + k; window.print(); document.body.className = "";
-  });
+  }
+  $("docs").addEventListener("click", onDocClick);
+  $("ledger-docs").addEventListener("click", onDocClick);   // 0.17.0 台帳から作った領収書
   function fillSample() {
     $("site").value = "見本 山田様邸 2階"; $("weather").value = "雨のち晴れ"; $("workers").value = "田中 8\n佐藤 7.5";
     $("memo").value = "クロス張替え 12.5㎡ @1200\n既存クロス撤去 12.5㎡ @300\n養生 1式 8000円\n雨で午前は資材の搬入だけ\n差し入れのお茶 2本 @150 ※";
