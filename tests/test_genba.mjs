@@ -687,12 +687,12 @@ t("0.14.0 書類の台帳の CSV: Excel で開ける(BOM・CRLF)・並び順・�
   ], "2026-12-11 10:50").ledger;
   const r = G.ledgerCsv(lg);
   assert.equal(r.count, 3);
-  assert.ok(r.csv.startsWith("﻿書類,書類番号,日付,お客様,現場名,合計(税込),既入金,請求・領収の金額,支払期限,入金日,最後に作った日時\r\n"));
+  assert.ok(r.csv.startsWith("﻿書類,書類番号,日付,お客様,現場名,合計(税込),既入金,請求・領収の金額,支払期限,入金日,最後に作った日時,もとの請求書番号,領収書番号\r\n"));
   const lines = r.csv.slice(1).trim().split("\r\n");
   assert.equal(lines.length, 4);
   assert.ok(lines[1].startsWith("見積書,2026-12-001,2026-12-05,'@佐藤,'-,5500,,5500,,,"));   // 同じ日は 見積→請求→領収。見積の既入金は空
   assert.ok(lines[2].startsWith("領収書,2026-12-001,2026-12-05,'+田中,a b,5500,0,5500,,"));  // 改行は空白に
-  assert.equal(lines[3], "請求書,2026-12-002,2026-12-20,\"'=HYPERLINK(\"\"x\"\")\",\"鈴木, 様邸\",11000,0,11000,2027-01-31,,2026-12-11 10:50");
+  assert.equal(lines[3], "請求書,2026-12-002,2026-12-20,\"'=HYPERLINK(\"\"x\"\")\",\"鈴木, 様邸\",11000,0,11000,2027-01-31,,2026-12-11 10:50,,");
   assert.equal(G.ledgerCsv(lg, { from: "2026-12-10" }).count, 1);
   assert.equal(G.ledgerCsv(lg, { to: "2026-12-05" }).count, 2);
   assert.equal(G.ledgerCsv(lg, { from: "2027-01-01" }).count, 0);
@@ -815,6 +815,111 @@ t("0.16.0 入金のお願いの文: 入金日の無い請求書だけ・番号�
   // 多すぎる時は止める
   const many = G.ledgerAdd(null, Array.from({ length: 21 }, (_, i) => ({ kind: "invoice", no: "2026-0" + String(i + 1).padStart(3, "0"), date: "2026-01-01", buyer: "A", total: 100, amount: 100, due: "2026-01-31" }))).ledger;
   assert.throws(() => G.ledgerReminder(many, G.overdueNosFor(many, "2026-0001", "2026-12-21"), "2026-12-21", me), /20 件まで/);
-  assert.equal(G.VERSION, "0.16.0");
+});
+t("0.17.0 入金日を付けた請求書から領収書: 受け取った日=入金日・金額と税率ごとの内訳を流す・番号は台帳の中で数え、作り直しても同じ番号", () => {
+  // 下書きから請求書を作り、台帳に残す(税率ごとの合計も台帳に入る)
+  const out = G.fromMemo({ site: "見本 山田様邸", date: "2026-12-01", memo: "クロス張替え 30㎡ @1200\n養生 1式 8000円" }, { name: "見本 田中内装", registration_number: "T1234567890123" }, { buyer: "山田 太郎", pay_terms: "月末締め翌月末払い" });
+  const rows = G.ledgerRowsFrom(out, { invoice: "2026-12-001" });
+  assert.equal(rows.length, 1); assert.deepEqual(rows[0].rates, [{ rate: 10, amount: 44000, tax: 4400 }]);
+  let lg = G.ledgerAdd(null, rows, "2026-12-01 10:00").ledger;
+  // 入金日の無い請求書は止める
+  assert.throws(() => G.ledgerReceipt(lg, "2026-12-001", { doc_no: "ym" }), /入金日が付いていません/);
+  lg = G.ledgerSetPaid(lg, "2026-12-001", "2026-12-20", "2026-12-21").ledger;
+  const issuer = { name: "見本 田中内装", registration_number: "t1234567890123" };
+  const r = G.ledgerReceipt(lg, "２０２６-12-001", { doc_no: "ym", doc_no_state: null, issuer, made: "2026-12-21 09:00" });
+  assert.equal(r.receipt.date, "2026-12-20"); assert.equal(r.receipt.amount, 48400); assert.equal(r.receipt.buyer, "山田 太郎");
+  assert.equal(r.receipt.proviso, "見本 山田様邸 工事代金として"); assert.equal(r.receipt.for_no, "2026-12-001");
+  assert.deepEqual(r.receipt.by_rate, [{ rate: 10, amount: 44000, tax: 4400 }]); assert.equal(r.receipt.tax_shown, true);
+  assert.equal(r.receipt.stamp_base, 44000); assert.equal(r.receipt.stamp.needed, false);          // 税抜 44,000円 は5万円未満
+  assert.equal(r.no, "2026-12-001");
+  const rr = r.ledger.rows.find((x) => x.kind === "receipt");
+  assert.deepEqual([rr.no, rr.for_no, rr.date, rr.amount], ["2026-12-001", "2026-12-001", "2026-12-20", 48400]);
+  // 同じ請求書からもう一度: 同じ番号・行は増えない・知らせる
+  const again = G.ledgerReceipt(r.ledger, "2026-12-001", { doc_no: "ym", doc_no_state: r.doc_no_state, issuer });
+  assert.equal(again.no, "2026-12-001"); assert.equal(again.ledger.rows.filter((x) => x.kind === "receipt").length, 1);
+  assert.ok(again.notes.some((x) => x.includes("同じ番号")));
+  // 次の請求書の領収書は次の番号(いまの下書きの番号 current は動かさない)
+  const st0 = G.assignDocNos(null, "ym", { receipt: "2026-12-05" }).state;               // 下書きの領収書が 001 を使っている
+  lg = G.ledgerAdd(r.ledger, [{ kind: "invoice", no: "2026-12-002", date: "2026-12-03", buyer: "鈴木工務店 御中", site: "鈴木 倉庫", total: 660000, paid: 0, amount: 660000, due: "", rates: [{ rate: 10, amount: 600000, tax: 60000 }] }]).ledger;
+  lg = G.ledgerSetPaid(lg, "2026-12-002", "2026-12-21", "2026-12-21").ledger;
+  const r2 = G.ledgerReceipt(lg, "2026-12-002", { doc_no: "ym", doc_no_state: st0, issuer, proviso: "倉庫 改修工事代金として" });
+  assert.equal(r2.no, "2026-12-002"); assert.equal(r2.doc_no_state.current.receipt, "2026-12-001");
+  assert.equal(r2.receipt.proviso, "倉庫 改修工事代金として");
+  assert.equal(r2.receipt.stamp.amount, 200); assert.ok(r2.receipt.notes.some((x) => x.includes("200円の印紙")));
+  // 着手金を差し引いた請求書: 内訳は書かない・税込の額で印紙の目安
+  lg = G.ledgerAdd(lg, [{ kind: "invoice", no: "2026-12-003", date: "2026-12-04", buyer: "A", site: "B", total: 110000, paid: 50000, amount: 60000, due: "", rates: [{ rate: 10, amount: 100000, tax: 10000 }] }]).ledger;
+  assert.equal(lg.rows.find((x) => x.no === "2026-12-003").rates, undefined);                  // 差し引いた請求書には残さない
+  lg = G.ledgerSetPaid(lg, "2026-12-003", "2026-12-10", "2026-12-21").ledger;
+  const r3 = G.ledgerReceipt(lg, "2026-12-003", { doc_no: "ym", doc_no_state: r2.doc_no_state, issuer });
+  assert.deepEqual(r3.receipt.by_rate, []); assert.equal(r3.receipt.stamp_base, 60000); assert.equal(r3.receipt.stamp.amount, 200);
+  assert.ok(r3.receipt.notes.some((x) => x.includes("差し引いた残り")));
+  // 前の版の台帳(税率の合計なし): 税込の額で目安・知らせる。合計と合わない税率は捨てる
+  lg = G.ledgerAdd(lg, [{ kind: "invoice", no: "2026-12-004", date: "2026-12-04", buyer: "C", site: "D", total: 55000, amount: 55000, due: "" },
+    { kind: "invoice", no: "2026-12-005", date: "2026-12-04", buyer: "C", site: "D", total: 55000, amount: 55000, due: "", rates: [{ rate: 10, amount: 1, tax: 1 }] }]).ledger;
+  assert.equal(lg.rows.find((x) => x.no === "2026-12-005").rates, undefined);
+  lg = G.ledgerSetPaid(lg, "2026-12-004", "2026-12-10", "2026-12-21").ledger;
+  const r4 = G.ledgerReceipt(lg, "2026-12-004", { doc_no: "ym", doc_no_state: r3.doc_no_state, issuer });
+  assert.equal(r4.receipt.tax_shown, false); assert.equal(r4.receipt.stamp_base, 55000); assert.ok(r4.receipt.notes.some((x) => x.includes("前の版")));
+  // 番号を付けない設定: 作れるが台帳に残らない
+  const r5 = G.ledgerReceipt(lg, "2026-12-004", { doc_no: "", issuer });
+  assert.equal(r5.no, ""); assert.ok(r5.notes.some((x) => x.includes("台帳に残りません")));
+  // 止める: 無い番号・0円・お客様の名前なし
+  assert.throws(() => G.ledgerReceipt(lg, "2026-12-099", {}), /ありません/);
+  lg = G.ledgerAdd(lg, [{ kind: "invoice", no: "2026-12-006", date: "2026-12-04", buyer: "", total: 1000, amount: 1000 }, { kind: "invoice", no: "2026-12-007", date: "2026-12-04", buyer: "E", total: 1000, paid: 1000, amount: 0 }]).ledger;
+  lg = G.ledgerSetPaid(lg, "2026-12-006", "2026-12-10", "2026-12-21").ledger; lg = G.ledgerSetPaid(lg, "2026-12-007", "2026-12-10", "2026-12-21").ledger;
+  assert.throws(() => G.ledgerReceipt(lg, "2026-12-006", {}), /お客様の名前/);
+  assert.throws(() => G.ledgerReceipt(lg, "2026-12-007", {}), /0円/);
+  // 下書きの領収書の行には、もとの請求書の番号が付く
+  const both = G.ledgerRowsFrom(out, { invoice: "2026-12-010", receipt: "2026-12-010" });
+  assert.equal(both.find((x) => x.kind === "receipt").for_no, "2026-12-010");
+  // 下書きから作る領収書(makeReceipt)の答えは前の版と同じ
+  assert.deepEqual(out.receipt.by_rate, [{ rate: 10, amount: 44000, tax: 4400 }]); assert.equal(out.receipt.tax_shown, true);
+});
+t("0.18.0 入金日はあるが領収書をまだ作っていない請求書・CSV に対の番号(もとの請求書番号・領収書番号)", () => {
+  const issuer = { name: "見本工務店", registration_number: "T1234567890123" };
+  let lg = G.ledgerAdd(null, [
+    { kind: "invoice", no: "2026-12-001", date: "2026-12-01", buyer: "山田", site: "山田様邸", total: 55000, amount: 55000, due: "2026-12-31", rates: [{ rate: 10, amount: 50000, tax: 5000 }] },
+    { kind: "invoice", no: "2026-12-002", date: "2026-12-02", buyer: "鈴木", site: "鈴木様邸", total: 33000, amount: 33000, due: "" },
+    { kind: "invoice", no: "2026-12-003", date: "2026-12-03", buyer: "田中", site: "", total: 22000, amount: 22000, due: "" },
+    { kind: "invoice", no: "2026-12-004", date: "2026-12-03", buyer: "佐藤", total: 11000, paid: 11000, amount: 0, due: "" },
+    { kind: "estimate", no: "2026-12-001", date: "2026-12-01", buyer: "山田", site: "山田様邸", total: 55000, amount: 55000 },
+  ], "2026-12-13 20:50").ledger;
+  // 入金日が無いうちは「領収書まだ」に数えない
+  let st = G.ledgerReceiptStatus(lg);
+  assert.equal(st.pending.length, 0); assert.equal(G.ledgerSummary(lg).no_receipt, 0);
+  lg = G.ledgerSetPaid(lg, "2026-12-002", "2026-12-12", "2026-12-13").ledger;
+  lg = G.ledgerSetPaid(lg, "2026-12-001", "2026-12-10", "2026-12-13").ledger;
+  lg = G.ledgerSetPaid(lg, "2026-12-004", "2026-12-10", "2026-12-13").ledger;   // 0円(全額受け取り済み)は数えない
+  st = G.ledgerReceiptStatus(lg);
+  assert.deepEqual(st.pending.map((x) => x.no), ["2026-12-001", "2026-12-002"]);  // 入金日の古い順
+  assert.equal(st.pending_total, 88000); assert.equal(st.done.length, 0);
+  let s = G.ledgerSummary(lg);
+  assert.deepEqual([s.no_receipt, s.no_receipt_total, s.unpaid, s.unpaid_total], [2, 88000, 1, 22000]);
+  // 領収書を作ると「まだ」から外れ、対の番号が付く
+  const r1 = G.ledgerReceipt(lg, "2026-12-001", { doc_no: "ym", doc_no_state: null, issuer, made: "2026-12-13 20:55" });
+  lg = r1.ledger;
+  st = G.ledgerReceiptStatus(lg);
+  assert.deepEqual(st.pending.map((x) => x.no), ["2026-12-002"]); assert.equal(st.pending_total, 33000);
+  assert.deepEqual(st.done.map((x) => [x.no, x.receipts]), [["2026-12-001", [r1.no]]]);
+  assert.deepEqual(st.by_invoice["2026-12-001"], [r1.no]); assert.deepEqual(st.by_invoice["2026-12-003"], []);
+  s = G.ledgerSummary(lg);
+  assert.deepEqual([s.no_receipt, s.no_receipt_total, s.receipt], [1, 33000, 1]);
+  // CSV: 領収書の行に もとの請求書番号、請求書の行に 領収書番号。期間で領収書の行を外しても、請求書の行の領収書番号は欠けない
+  const lines = G.ledgerCsv(lg).csv.slice(1).trim().split("\r\n");
+  assert.equal(lines.length, 7);   // 見出し+請求書4+見積書1+領収書1
+  const inv1 = lines.find((x) => x.startsWith("請求書,2026-12-001,"));
+  assert.ok(inv1.endsWith(",2026-12-10,2026-12-13 20:50,," + r1.no), inv1);
+  const rc1 = lines.find((x) => x.startsWith("領収書,"));
+  assert.ok(rc1.endsWith(",2026-12-001,"), rc1); assert.ok(rc1.startsWith("領収書," + r1.no + ",2026-12-10,山田,山田様邸,55000,0,55000,,,2026-12-13 20:55"), rc1);
+  assert.ok(lines.find((x) => x.startsWith("見積書,")).endsWith(",,"));
+  const only = G.ledgerCsv(lg, { to: "2026-12-01" }).csv.slice(1).trim().split("\r\n");
+  assert.equal(only.length, 3); assert.ok(only.some((x) => x.startsWith("請求書,2026-12-001,") && x.endsWith("," + r1.no)));
+  // 下書きから3つの書類を作った時の領収書(for_no 付き)も「作った」に数える
+  lg = G.ledgerAdd(lg, [{ kind: "receipt", no: "2026-12-009", date: "2026-12-12", buyer: "鈴木", site: "鈴木様邸", total: 33000, amount: 33000, for_no: "2026-12-002" }]).ledger;
+  st = G.ledgerReceiptStatus(lg);
+  assert.equal(st.pending.length, 0); assert.equal(G.ledgerSummary(lg).no_receipt, 0);
+  // 壊れた台帳・空でも止まらない
+  assert.deepEqual(G.ledgerReceiptStatus("壊れた").pending, []); assert.equal(G.ledgerSummary(null).no_receipt, 0);
+  assert.equal(G.VERSION, "0.18.0");
 });
 console.log(`genba tests ok: ${n}`);
