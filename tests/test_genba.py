@@ -185,5 +185,16 @@ class TestLedger(unittest.TestCase):
         self.assertIn('"もとの請求書番号", "領収書番号"]', page)
 
 
+    def test_ledger_import_panel(self):
+        """0.19.0: 台帳の CSV を読み戻す(いまの台帳に足す・次の番号も続きに)。Shift_JIS の CSV も読む"""
+        page = build.build()
+        self.assertIn('id="ledger-import"', page)
+        self.assertIn("G.ledgerImportCsv(readStore(LKEY), G.ledgerCsvText(new Uint8Array(r.result)), {doc_no_state: docNoState()})", page)
+        self.assertIn("if (res.raised) writeStore(NKEY, JSON.stringify(res.doc_no_state));", page)
+        self.assertIn("r.readAsArrayBuffer(f);", page)
+        self.assertIn("いまの台帳の行は消さず", page)
+        self.assertIn('new TextDecoder("shift_jis")', page)
+
+
 if __name__ == "__main__":
     unittest.main()
