@@ -920,6 +920,70 @@ t("0.18.0 入金日はあるが領収書をまだ作っていない請求書・C
   assert.equal(st.pending.length, 0); assert.equal(G.ledgerSummary(lg).no_receipt, 0);
   // 壊れた台帳・空でも止まらない
   assert.deepEqual(G.ledgerReceiptStatus("壊れた").pending, []); assert.equal(G.ledgerSummary(null).no_receipt, 0);
-  assert.equal(G.VERSION, "0.18.0");
+});
+t("0.19.0 台帳の CSV を読み戻す(いまの台帳に足す・同じ番号は端末の行を残す・Excel で保存し直した CSV・次の番号は続きから)", () => {
+  // 前の端末: 請求書2件(1件は入金日つき)・見積書・領収書(もとの請求書番号つき)・式よけの ' が付くお客様の名前
+  let old = G.ledgerAdd(null, [
+    { kind: "invoice", no: "2026-12-001", date: "2026-12-01", buyer: "山田", site: "山田様邸", total: 55000, amount: 55000, due: "2026-12-31" },
+    { kind: "invoice", no: "2026-12-002", date: "2026-12-02", buyer: "=鈴木", site: "鈴木, 2階", total: 33000, paid: 10000, amount: 23000, due: "" },
+    { kind: "estimate", no: "2026-12-005", date: "2026-12-01", buyer: "山田", site: "山田様邸", total: 55000, amount: 55000 },
+  ], "2026-12-14 20:50").ledger;
+  old = G.ledgerSetPaid(old, "2026-12-001", "2026-12-10", "2026-12-14").ledger;
+  old = G.ledgerReceipt(old, "2026-12-001", { doc_no: "ym", doc_no_state: null, issuer: { name: "見本工務店" }, made: "2026-12-14 20:55" }).ledger;
+  const csv = G.ledgerCsv(old).csv;
+  // 新しい端末(空): そのまま全部戻る。並びが違っても中身は同じ
+  let r = G.ledgerImportCsv(null, csv, { doc_no_state: null });
+  assert.deepEqual([r.added, r.kept, r.filled, r.skipped.length], [4, 0, 0, 0]);
+  const key = (lg) => G.normalizeLedger(lg).rows.map((x) => [x.kind, x.no, x.date, x.buyer, x.site, x.total, x.paid, x.amount, x.due, x.paid_on || "", x.for_no || ""].join("|")).sort();
+  assert.deepEqual(key(r.ledger), key(old));
+  assert.ok(G.normalizeLedger(r.ledger).rows.some((x) => x.buyer === "=鈴木" && x.site === "鈴木, 2階"));   // ' を外し、カンマも戻る
+  assert.equal(G.ledgerCsv(r.ledger).csv, csv);   // 書き出し→読み戻し→書き出しで同じ
+  // 次の番号は続きから(請求書 2026-12 は 002 まで・領収書は 001・見積書は 005 まで)
+  assert.equal(r.raised, 3);
+  assert.deepEqual(r.doc_no_state.counters, { "invoice:2026-12": 2, "receipt:2026-12": 1, "estimate:2026-12": 5 });
+  assert.equal(G.assignDocNos(r.doc_no_state, "ym", { invoice: "2026-12-20" }).numbers.invoice, "2026-12-003");
+  assert.ok(r.notes.some((x) => x.includes("税率ごとの内訳")));
+  // 読み戻した台帳でも、入金日・領収書まだ・期限の答えは前の端末と同じ
+  assert.deepEqual(G.ledgerSummary(r.ledger), G.ledgerSummary(old));
+  // いまの端末に同じ番号がある: 端末の行を残す。端末に入金日が無く CSV にある時だけ入金日を足す。端末の番号の方が先なら下げない
+  let now = G.ledgerAdd(null, [
+    { kind: "invoice", no: "2026-12-001", date: "2026-12-01", buyer: "山田(新)", site: "山田様邸", total: 66000, amount: 66000, due: "" },
+    { kind: "invoice", no: "2026-12-002", date: "2026-12-02", buyer: "鈴木", total: 33000, amount: 33000, due: "" },
+  ]).ledger;
+  now = G.ledgerSetPaid(now, "2026-12-002", "2026-12-12", "2026-12-14").ledger;
+  r = G.ledgerImportCsv(now, csv, { doc_no_state: { mode: "ym", counters: { "invoice:2026-12": 9 } } });
+  assert.deepEqual([r.added, r.kept, r.filled], [2, 1, 1]);
+  const rows = G.normalizeLedger(r.ledger).rows;
+  const i1 = rows.find((x) => x.kind === "invoice" && x.no === "2026-12-001"), i2 = rows.find((x) => x.kind === "invoice" && x.no === "2026-12-002");
+  assert.deepEqual([i1.buyer, i1.amount, i1.paid_on], ["山田(新)", 66000, "2026-12-10"]);   // 端末の行のまま・入金日だけ足す
+  assert.deepEqual([i2.buyer, i2.paid_on], ["鈴木", "2026-12-12"]);                         // 端末の入金日は変えない
+  assert.equal(r.doc_no_state.counters["invoice:2026-12"], 9);
+  // Excel で開いて保存し直した CSV(Shift_JIS・列の並びが違う・日付が 2026/12/1・金額が 12,000・最後の列が無い・式よけの ' が無い)
+  const xl = "書類番号,書類,日付,お客様,現場名,合計(税込),既入金,請求・領収の金額,支払期限,入金日\r\n" +
+    "2026-0007,請求書,2026/12/3,田中,,\"12,000\",,\"¥12,000\",2027/1/31,2026/12/9\r\n" +
+    "2026-0008,納品書,2026/12/3,田中,,1000,,1000,,\r\n" +
+    "2026-12-01,請求書,2026/12/3,田中,,1000,,1000,,\r\n" +
+    "2026-0009,請求書,2026/12/3,田中,,千円,,1000,,\r\n" +
+    "2026-0007,請求書,2026/12/4,田中,,5000,,5000,,\r\n" +
+    "2026-0010,見積書,2026/2/30,田中,,5000,,5000,,\r\n";
+  const sjis = new Uint8Array(Buffer.from("8f9197de94d48d862c8f9197de2c93fa95742c82a88b71976c2c8cbb8fea96bc2c8d878c762890c58d9e292c8af993fc8be02c90bf8b81814597cc8efb82cc8be08a7a2c8e7895a58afa8cc02c93fc8be093fa0d0a323032362d303030372c90bf8b818f912c323032362f31322f332c936392862c2c2231322c303030222c2c225c31322c303030222c323032372f312f33312c323032362f31322f390d0a323032362d303030382c945b95698f912c323032362f31322f332c936392862c2c313030302c2c313030302c2c0d0a323032362d31322d30312c90bf8b818f912c323032362f31322f332c936392862c2c313030302c2c313030302c2c0d0a323032362d303030392c90bf8b818f912c323032362f31322f332c936392862c2c90e7897e2c2c313030302c2c0d0a323032362d303030372c90bf8b818f912c323032362f31322f342c936392862c2c353030302c2c353030302c2c0d0a323032362d303031302c8ca990cf8f912c323032362f322f33302c936392862c2c353030302c2c353030302c2c0d0a", "hex"));   // xl を Shift_JIS(cp932)にした物(¥ は 0x5C)
+  const text = G.ledgerCsvText(sjis);
+  assert.ok(text.startsWith("書類番号,書類,"), text.slice(0, 20));
+  r = G.ledgerImportCsv(null, text, { doc_no_state: null });
+  assert.deepEqual([r.added, r.skipped.map((x) => x.line)], [2, [3, 4, 5, 6]]);
+  assert.ok(r.skipped[0].reason.includes("書類の種類")); assert.ok(r.skipped[1].reason.includes("書類番号の形")); assert.ok(r.skipped[2].reason.includes("金額")); assert.ok(r.skipped[3].reason.includes("2回"));
+  const t7 = G.normalizeLedger(r.ledger).rows.find((x) => x.no === "2026-0007");
+  assert.deepEqual([t7.date, t7.total, t7.amount, t7.paid, t7.due, t7.paid_on], ["2026-12-03", 12000, 12000, 0, "2027-01-31", "2026-12-09"]);
+  assert.equal(G.normalizeLedger(r.ledger).rows.find((x) => x.no === "2026-0010").date, "");   // ありえない日付は空
+  assert.equal(r.doc_no_state.counters["invoice:2026"], 7);
+  assert.equal(G.ledgerCsvText(new TextEncoder().encode(csv)), csv.replace(/^\uFEFF/, ""));   // UTF-8 はそのまま(頭の BOM は読む時に外れる)
+  // 止める: 見出しの違う CSV・空。台帳は 3000 件まで(端末の行は外さない)
+  assert.throws(() => G.ledgerImportCsv(null, "名前,登録番号\r\n山田,T1\r\n"), /列がありません/);
+  assert.throws(() => G.ledgerImportCsv(null, ""), /空です/);
+  const many = { format: 1, rows: Array.from({ length: G.LEDGER_MAX }, (_, i) => ({ kind: "estimate", no: "2025-" + String(i + 1).padStart(4, "0"), date: "2025-01-01", buyer: "A", site: "", total: 1, paid: 0, amount: 1, due: "" })) };
+  r = G.ledgerImportCsv(many, csv);
+  assert.equal(G.normalizeLedger(r.ledger).rows.length, G.LEDGER_MAX); assert.equal(r.added, 0); assert.ok(r.skipped.every((x) => x.reason.includes("件まで")));
+  assert.equal(r.doc_no_state, undefined);   // 番号の状態を渡さなければ触らない
+  assert.equal(G.VERSION, "0.19.0");
 });
 console.log(`genba tests ok: ${n}`);
