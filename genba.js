@@ -2,7 +2,7 @@
    通信しない・標準の部品だけ。請求書の検査は jp-invoice-check と同じ決まり(JPInvoice)を使う。MIT・nexus-tools */
 (function (root) {
   "use strict";
-  var VERSION = "0.18.0";
+  var VERSION = "0.19.0";
   var MAX_ITEMS = 300;              // 1つの書類の品目の上限(大きすぎる入力で固まらないため)
   var MAX_YEN = 100000000000;       // 1行の金額の上限 1,000億円(打ち間違いを止める)
   var J = root.JPInvoice || (typeof require === "function" ? require("./jpinvoice_core.js") : null);
@@ -720,6 +720,102 @@
     return res;
   }
 
+  // ---- 0.19.0 台帳の CSV を読み戻す(機種変更・ブラウザを変えた時の手動の引っ越し) ----
+  // このページの「台帳を CSV で書き出す」で作った CSV(Excel で開いて保存し直した物も)を、いまの台帳に足す。端末にある行は消さない・上書きしない
+  // 同じ書類・同じ番号が端末にあれば端末の行を残す(入金日が端末に無く CSV にある時だけ入金日を足す)。次の書類番号は読み戻した番号の続きにする
+  var LEDGER_KIND_OF = {"見積書": "estimate", "請求書": "invoice", "領収書": "receipt"};
+  var LEDGER_NEED = ["書類", "書類番号", "日付", "お客様", "現場名", "合計(税込)", "請求・領収の金額"];
+  var CSV_MAX_BYTES = 5 * 1024 * 1024;
+  function parseCsv(text) {
+    var rows = [], row = [], cell = "", q = false, i = 0, c;
+    text = String(text == null ? "" : text).replace(/^﻿/, "");
+    for (; i < text.length; i++) {
+      c = text[i];
+      if (q) {
+        if (c === "\"") { if (text[i + 1] === "\"") { cell += "\""; i++; } else q = false; } else cell += c;
+      } else if (c === "\"" && cell === "") q = true;
+      else if (c === ",") { row.push(cell); cell = ""; }
+      else if (c === "\r" || c === "\n") { if (c === "\r" && text[i + 1] === "\n") i++; row.push(cell); rows.push(row); row = []; cell = ""; }
+      else cell += c;
+    }
+    if (cell !== "" || row.length) { row.push(cell); rows.push(row); }
+    return rows.filter(function (r) { return r.some(function (x) { return String(x).trim() !== ""; }); });
+  }
+  // 書き出す時に式よけで付けた頭の ' を外す
+  function csvBack(v) { v = nfkc(v == null ? "" : v).trim(); return /^'[=+\-@\t\r]/.test(v) ? v.slice(1) : v; }
+  // Excel が 2026/12/1 に変えた日付も読む。ありえない日付は空
+  function csvDate(v) {
+    var m = /^(\d{4})[-\/.](\d{1,2})[-\/.](\d{1,2})(?:\s.*)?$/.exec(csvBack(v));
+    if (!m) return "";
+    var d = m[1] + "-" + ("0" + m[2]).slice(-2) + "-" + ("0" + m[3]).slice(-2);
+    return isRealDate(d) ? d : "";
+  }
+  // Excel が 12,000 や ¥12,000 にした金額も読む。空は null・読めない時は NaN
+  function csvInt(v) {
+    v = csvBack(v).replace(/[,\s円¥\\]/g, "");
+    if (v === "") return null;
+    return /^-?\d+$/.test(v) ? Number(v) : NaN;
+  }
+  // 端末のファイルの中身(バイト)を文字にする。UTF-8 で読めなければ Shift_JIS(Excel の「CSV(コンマ区切り)」で保存し直した時)
+  function ledgerCsvText(bytes) {
+    var u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes || []);
+    if (u8.length > CSV_MAX_BYTES) throw err("CSV が大きすぎます(5MB まで)。");
+    var head = function (t) { var r = parseCsv(t.slice(0, 2000))[0] || []; return r.map(function (x) { return nfkc(x).trim(); }); };
+    var ok = function (t) { var h = head(t); return LEDGER_NEED.every(function (k) { return h.indexOf(k) >= 0; }); };
+    var t = "";
+    try { t = new TextDecoder("utf-8", {fatal: true}).decode(u8); if (ok(t)) return t; } catch (e) { t = ""; }
+    try { var s = new TextDecoder("shift_jis").decode(u8); if (ok(s)) return s; } catch (e) { /* この端末は Shift_JIS を読めない */ }
+    return t || new TextDecoder("utf-8").decode(u8);
+  }
+  function ledgerImportCsv(ledger, text, opts) {
+    opts = opts || {};
+    var rows = parseCsv(text);
+    if (!rows.length) throw err("CSV が空です。");
+    var head = rows[0].map(function (x) { return nfkc(x).trim(); }), col = {};
+    head.forEach(function (h, i) { if (!(h in col)) col[h] = i; });
+    var miss = LEDGER_NEED.filter(function (k) { return !(k in col); });
+    if (miss.length) throw err("CSV の1行目に「" + miss.join("」「") + "」の列がありません。このページの「台帳を CSV で書き出す」で作った CSV を選んでください(Excel で保存し直した時は「CSV UTF-8」か「CSV(コンマ区切り)」で)。");
+    var get = function (r, k) { return k in col ? r[col[k]] : ""; };
+    var lg = normalizeLedger(ledger), at = {}, seen = {}, res = {added: 0, kept: 0, filled: 0, skipped: [], notes: []}, addedInv = 0;
+    lg.rows.forEach(function (r, i) { at[r.kind + " " + r.no] = i; });
+    rows.slice(1).forEach(function (r, i) {
+      var line = i + 2, kind = LEDGER_KIND_OF[csvBack(get(r, "書類"))], no = csvBack(get(r, "書類番号"));
+      var skip = function (why) { res.skipped.push({line: line, no: no, reason: why}); };
+      if (!kind) return skip("書類の種類(見積書・請求書・領収書)が読めません");
+      if (!DOCNO_RE.test(no)) return skip("書類番号の形が違います");
+      var total = csvInt(get(r, "合計(税込)")), amount = csvInt(get(r, "請求・領収の金額")), paid = csvInt(get(r, "既入金"));
+      if (total == null || amount == null || isNaN(total) || isNaN(amount) || isNaN(paid)) return skip("金額が読めません");
+      var key = kind + " " + no;
+      if (seen[key]) return skip("同じ書類番号が CSV の中に2回あります(先の行を使いました)");
+      seen[key] = true;
+      var o = normalizeLedgerRow({kind: kind, no: no, date: csvDate(get(r, "日付")), buyer: csvBack(get(r, "お客様")), site: csvBack(get(r, "現場名")),
+        total: total, paid: paid == null ? 0 : paid, amount: amount, due: csvDate(get(r, "支払期限")), made: csvBack(get(r, "最後に作った日時")),
+        paid_on: csvDate(get(r, "入金日")), for_no: csvBack(get(r, "もとの請求書番号"))});
+      if (!o) return skip("行が読めません");
+      if (key in at) {
+        var old = lg.rows[at[key]];
+        if (old.kind === "invoice" && !old.paid_on && o.paid_on) { old.paid_on = o.paid_on; res.filled++; } else res.kept++;
+        return;
+      }
+      if (lg.rows.length >= LEDGER_MAX) return skip("台帳は " + LEDGER_MAX + " 件までです");
+      at[key] = lg.rows.length; lg.rows.push(o); res.added++; if (kind === "invoice") addedInv++;
+    });
+    res.ledger = lg;
+    // 次の書類番号を、台帳にある番号の続きにする(新しい端末で 001 から付けて重ならないように)
+    if (opts.doc_no_state !== undefined) {
+      var st = normalizeDocNoState(opts.doc_no_state), up = {};
+      lg.rows.forEach(function (r) {
+        var m = /^(\d{4}(?:-\d{2})?)-(\d{3,5})$/.exec(r.no), k = r.kind + ":" + (m ? m[1] : ""), n = m ? Number(m[2]) : 0;
+        if (m && n <= MAX_SEQ && (st.counters[k] || 0) < n) { st.counters[k] = n; up[k] = true; }
+      });
+      var raised = Object.keys(up).length;
+      res.doc_no_state = st; res.raised = raised;
+      if (raised) res.notes.push("次の書類番号を、台帳にある番号の続きにしました(重ならないように)。");
+    }
+    if (addedInv) res.notes.push("CSV には税率ごとの内訳が無いので、読み戻した請求書から作る領収書は税込の額で印紙の目安を出します。");
+    return res;
+  }
+
   // ---- 0.15.0 入金日を付ける・期限を過ぎた未入金を上に出す ----
   // 入金したかは NEXUS が判断しない。使う人が通帳を見て付けた日だけで「入金日の無い請求書」を数える
   function isRealDate(v) {
@@ -907,7 +1003,7 @@
   }
 
   var api = {VERSION: VERSION, MAX_ITEMS: MAX_ITEMS, parseLine: parseLine, parseMemo: parseMemo, parseQty: parseQty, parseYen: parseYen, qtyText: qtyText,
-    lineAmount: lineAmount, PCT_BASES: PCT_BASES, CATEGORIES: CATEGORIES, FIVE_ITEMS: FIVE_ITEMS, FIVE_MODES: FIVE_MODES, breakdown: breakdown, breakdownText: breakdownText, breakdownNotices: breakdownNotices, makeReport: makeReport, makeEstimate: makeEstimate, makeInvoice: makeInvoice, makeReceipt: makeReceipt, stampDuty: stampDuty, DOCNO_MODES: DOCNO_MODES, docNoPeriod: docNoPeriod, formatDocNo: formatDocNo, normalizeDocNoState: normalizeDocNoState, assignDocNos: assignDocNos, resetDocNos: resetDocNos, setNextDocNo: setNextDocNo, LEDGER_MAX: LEDGER_MAX, LEDGER_COLS: LEDGER_COLS, normalizeLedger: normalizeLedger, ledgerRowsFrom: ledgerRowsFrom, ledgerAdd: ledgerAdd, ledgerCsv: ledgerCsv, ledgerSummary: ledgerSummary, ledgerReceiptStatus: ledgerReceiptStatus, ledgerSetPaid: ledgerSetPaid, ledgerDues: ledgerDues, ledgerReminder: ledgerReminder, overdueNosFor: overdueNosFor, ledgerReceipt: ledgerReceipt, nextDocNo: nextDocNo, REMIND_MAX: REMIND_MAX, isRealDate: isRealDate, parseTerms: parseTerms, termsLabel: termsLabel, dueDate: dueDate, TERMS: TERMS, totalsByRate: totalsByRate, fromMemo: fromMemo, fromSpeech: fromSpeech, kanjiToInt: kanjiToInt,
+    lineAmount: lineAmount, PCT_BASES: PCT_BASES, CATEGORIES: CATEGORIES, FIVE_ITEMS: FIVE_ITEMS, FIVE_MODES: FIVE_MODES, breakdown: breakdown, breakdownText: breakdownText, breakdownNotices: breakdownNotices, makeReport: makeReport, makeEstimate: makeEstimate, makeInvoice: makeInvoice, makeReceipt: makeReceipt, stampDuty: stampDuty, DOCNO_MODES: DOCNO_MODES, docNoPeriod: docNoPeriod, formatDocNo: formatDocNo, normalizeDocNoState: normalizeDocNoState, assignDocNos: assignDocNos, resetDocNos: resetDocNos, setNextDocNo: setNextDocNo, LEDGER_MAX: LEDGER_MAX, LEDGER_COLS: LEDGER_COLS, normalizeLedger: normalizeLedger, ledgerRowsFrom: ledgerRowsFrom, ledgerAdd: ledgerAdd, ledgerCsv: ledgerCsv, ledgerSummary: ledgerSummary, ledgerReceiptStatus: ledgerReceiptStatus, parseCsv: parseCsv, ledgerCsvText: ledgerCsvText, ledgerImportCsv: ledgerImportCsv, ledgerSetPaid: ledgerSetPaid, ledgerDues: ledgerDues, ledgerReminder: ledgerReminder, overdueNosFor: overdueNosFor, ledgerReceipt: ledgerReceipt, nextDocNo: nextDocNo, REMIND_MAX: REMIND_MAX, isRealDate: isRealDate, parseTerms: parseTerms, termsLabel: termsLabel, dueDate: dueDate, TERMS: TERMS, totalsByRate: totalsByRate, fromMemo: fromMemo, fromSpeech: fromSpeech, kanjiToInt: kanjiToInt,
     COLUMNS: COLUMNS, COLUMNS_REQUIRED: COLUMNS_REQUIRED, defaultSettings: defaultSettings, normalizeSettings: normalizeSettings, migrateCompany: migrateCompany, exportSettings: exportSettings, importSettings: importSettings,
     KIND_TITLE: KIND_TITLE, docData: docData, dateJa: dateJa, PAPERS: PAPERS, PAPER_ITEM_KEYS: PAPER_ITEM_KEYS, PAPER_FIELD_KEYS: FIELD_KEYS_ALL(), defaultPaper: defaultPaper, normalizePaper: normalizePaper, serializePaper: serializePaper, paperTexts: paperTexts};
   if (typeof module !== "undefined" && module.exports) module.exports = api; else root.Genba = api;
