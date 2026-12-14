@@ -113,7 +113,8 @@ body.p-paper #paper-print{display:block;position:relative;overflow:hidden;color:
 <p class="small">入金日を付けた請求書から、金額・お客様・現場名を打ち直さずに領収書を作ります(書類の下に出ます)。番号を付ける設定なら領収書番号を付けて台帳に残し、同じ請求書から作り直しても同じ番号のままです。収入印紙は目安だけで、貼るかは使う人が決めます。</p></div>
 <p class="small">通帳で入金を確かめたら、その請求書に入金日を付けてください。付けていない請求書のうち、お支払期限を過ぎたものを上に出します(入金したかは、このアプリは判断しません)。日付を空にして押すと入金日を外せます。</p>
 <div class="row3"><label>いつから <input id="ledger-from" type="date"></label><label>いつまで <input id="ledger-to" type="date"></label><label>&nbsp;<button class="sub" id="ledger-csv" type="button">台帳を CSV で書き出す</button></label></div>
-<p style="margin:4px 0"><button class="sub" id="ledger-clear" type="button">台帳を空にする</button></p>
+<p style="margin:4px 0"><label class="filebtn">台帳の CSV を読み戻す<input id="ledger-import" class="vh" type="file" accept=".csv,text/csv"></label> <button class="sub" id="ledger-clear" type="button">台帳を空にする</button></p>
+<p class="small">機種変更・ブラウザを変えた時は、前の端末で書き出した台帳の CSV をここで読み戻せます(Excel で保存し直した CSV も読めます)。いまの台帳の行は消さず、同じ番号の書類があればこの端末の行を残します(入金日がこの端末に無い時だけ CSV の入金日を足します)。次の書類番号は、読み戻した番号の続きから付きます。</p>
 <p class="small">番号を付けた見積書・請求書・領収書を作るたびに、この端末の中の台帳に残ります(同じ番号で作り直すと上書き)。Excel で開ける CSV にして、入金の照らし合わせや控えに使えます(領収書の行には もとの請求書番号、請求書の行には その請求書の領収書番号も入ります)。入金済みかは判断しません(通帳と合わせてください)。外には送りません。</p>
 <p class="small" id="ledger-msg"></p></div>
 <label>書類の下に入れる一言 <textarea id="set-footer" style="min-height:3em" placeholder="例: いつもありがとうございます。お支払いは月末締め翌月末払いでお願いします。"></textarea></label>
@@ -404,6 +405,26 @@ body.p-paper #paper-print{display:block;position:relative;overflow:hidden;color:
     if (!r.count) { $("ledger-msg").textContent = "書き出す書類がありません(期間を変えるか、書類番号を付けて書類を作ってください)。"; return; }
     download(new Blob([r.csv], {type: "text/csv"}), "書類の台帳" + (from || to ? "_" + (from || "") + "_" + (to || "") : "") + ".csv");
     $("ledger-msg").textContent = r.count + " 件を書き出しました。";
+  });
+  // 0.19.0 台帳の CSV を読み戻す(いまの台帳に足す・消さない)。次の書類番号も続きにする
+  $("ledger-import").addEventListener("change", function () {
+    var f = this.files && this.files[0], inp = this;
+    if (!f) return;
+    var r = new FileReader();
+    r.onload = function () {
+      inp.value = "";
+      try {
+        var res = G.ledgerImportCsv(readStore(LKEY), G.ledgerCsvText(new Uint8Array(r.result)), {doc_no_state: docNoState()});
+        if (!writeStore(LKEY, JSON.stringify(res.ledger))) { $("ledger-msg").textContent = "この端末では書類の台帳を保存できませんでした。"; return; }
+        if (res.raised) writeStore(NKEY, JSON.stringify(res.doc_no_state));
+        showLedger();
+        var sk = res.skipped.slice(0, 5).map(function (x) { return x.line + "行目(" + x.reason + ")"; }).join("・");
+        $("ledger-msg").textContent = "台帳の CSV から " + res.added + " 件を足しました" + (res.kept ? "(この端末に同じ番号があった " + res.kept + " 件はそのまま)" : "") + (res.filled ? "。入金日を足した請求書 " + res.filled + " 件" : "") + "。" +
+          (res.skipped.length ? "読めなかった行 " + res.skipped.length + " 件: " + sk + (res.skipped.length > 5 ? " ほか" : "") + "。" : "") + (res.notes.length ? " " + res.notes.join(" ") : "");
+      } catch (e) { $("ledger-msg").textContent = e.message; }
+    };
+    r.onerror = function () { inp.value = ""; $("ledger-msg").textContent = "ファイルを読めませんでした。"; };
+    r.readAsArrayBuffer(f);
   });
   $("ledger-clear").addEventListener("click", function () {
     if (!window.confirm("書類の台帳を空にします(使った番号は残るので、次の番号は続きから付きます)。先に CSV で書き出しましたか?")) return;
