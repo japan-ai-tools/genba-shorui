@@ -984,6 +984,63 @@ t("0.19.0 台帳の CSV を読み戻す(いまの台帳に足す・同じ番号�
   r = G.ledgerImportCsv(many, csv);
   assert.equal(G.normalizeLedger(r.ledger).rows.length, G.LEDGER_MAX); assert.equal(r.added, 0); assert.ok(r.skipped.every((x) => x.reason.includes("件まで")));
   assert.equal(r.doc_no_state, undefined);   // 番号の状態を渡さなければ触らない
-  assert.equal(G.VERSION, "0.19.0");
+});
+t("0.20.0 書き損じの印(行は消さない・合計と未入金と領収書まだから外す・CSV に列・読み戻し)", () => {
+  let lg = G.ledgerAdd(null, [
+    { kind: "invoice", no: "2026-12-001", date: "2026-12-01", buyer: "山田", site: "山田様邸", total: 55000, amount: 55000, due: "2026-12-10" },
+    { kind: "invoice", no: "2026-12-002", date: "2026-12-02", buyer: "山田", site: "山田様邸", total: 33000, amount: 33000, due: "2026-12-10" },
+    { kind: "invoice", no: "2026-12-003", date: "2026-12-03", buyer: "鈴木", site: "鈴木様邸", total: 11000, amount: 11000, due: "" },
+  ], "2026-12-15 20:50").ledger;
+  const before = G.ledgerCsv(lg).csv;
+  assert.ok(!before.includes("書き損じ"));   // 印が無ければ前の版と同じ CSV
+  // 金額を間違えた 002 を書き損じに: 行は残り、未入金・期限切れ・合計から外れる
+  let r = G.ledgerSetVoid(lg, "invoice", "2026-12-002", true, "2026-12-15");
+  lg = r.ledger;
+  assert.equal(G.normalizeLedger(lg).rows.length, 3);
+  assert.equal(r.row.voided, "2026-12-15"); assert.ok(r.notes.some((x) => x.includes("使ったまま")));
+  let s = G.ledgerSummary(lg);
+  assert.deepEqual([s.count, s.invoice, s.voided, s.invoiced, s.unpaid, s.unpaid_total], [3, 2, 1, 66000, 2, 66000]);
+  const d = G.ledgerDues(lg, "2026-12-15");
+  assert.deepEqual(d.overdue.map((x) => x.no), ["2026-12-001"]);
+  assert.deepEqual(G.overdueNosFor(lg, "2026-12-001", "2026-12-15"), ["2026-12-001"]);   // 同じお客様の書き損じはまとめない
+  assert.throws(() => G.ledgerReminder(lg, ["2026-12-002"], "2026-12-15", {}), /書き損じ/);
+  assert.throws(() => G.ledgerSetPaid(lg, "2026-12-002", "2026-12-14", "2026-12-15"), /書き損じ/);
+  assert.throws(() => G.ledgerReceipt(lg, "2026-12-002", { doc_no: "ym" }), /書き損じ/);
+  // 入金日のある請求書は書き損じにしない。存在しない番号・今日の日付が無い時も止める
+  lg = G.ledgerSetPaid(lg, "2026-12-001", "2026-12-12", "2026-12-15").ledger;
+  assert.throws(() => G.ledgerSetVoid(lg, "invoice", "2026-12-001", true, "2026-12-15"), /入金日/);
+  assert.throws(() => G.ledgerSetVoid(lg, "invoice", "2026-12-099", true, "2026-12-15"), /ありません/);
+  assert.throws(() => G.ledgerSetVoid(lg, "invoice", "2026-12-003", true, ""), /今日/);
+  // 領収書を書き損じにすると、もとの請求書は「領収書まだ」に戻り、作り直すと新しい番号になる
+  let rc = G.ledgerReceipt(lg, "2026-12-001", { doc_no: "ym", doc_no_state: null, issuer: { name: "見本" }, made: "2026-12-15 20:55" });
+  lg = rc.ledger; const rno = rc.no; let st = rc.doc_no_state;
+  assert.equal(G.ledgerSummary(lg).no_receipt, 0);
+  r = G.ledgerSetVoid(lg, "receipt", rno, true, "2026-12-15"); lg = r.ledger;
+  assert.ok(r.notes.some((x) => x.includes("2026-12-001")));
+  s = G.ledgerSummary(lg);
+  assert.deepEqual([s.no_receipt, s.receipt, s.received, s.voided], [1, 0, 0, 2]);
+  assert.deepEqual(G.ledgerReceiptStatus(lg).pending.map((x) => x.no), ["2026-12-001"]);
+  rc = G.ledgerReceipt(lg, "2026-12-001", { doc_no: "ym", doc_no_state: st, issuer: { name: "見本" } });
+  assert.notEqual(rc.no, rno); assert.ok(!rc.notes.some((x) => x.includes("前に領収書番号")));
+  lg = rc.ledger;
+  // 同じ番号で書類を作り直しても印は残り、知らせる
+  r = G.ledgerAdd(lg, [{ kind: "invoice", no: "2026-12-002", date: "2026-12-02", buyer: "山田", site: "山田様邸", total: 30000, amount: 30000, due: "" }], "2026-12-15 21:00");
+  assert.equal(G.normalizeLedger(r.ledger).rows.find((x) => x.no === "2026-12-002").voided, "2026-12-15");
+  assert.ok(r.notes.some((x) => x.includes("書き損じの印")));
+  // CSV: 右端に「書き損じ」の列(前からの列の並びは同じ)。読み戻すと印も戻る
+  const csv = G.ledgerCsv(lg).csv;
+  assert.ok(csv.startsWith("\uFEFF" + G.LEDGER_COLS.join(",") + ",書き損じ\r\n"), csv.slice(0, 200));
+  assert.ok(csv.split("\r\n").some((x) => x.startsWith("請求書,2026-12-002,") && x.endsWith(",2026-12-15")));
+  const back = G.ledgerImportCsv(null, csv);
+  const bl = G.normalizeLedger(back.ledger);
+  assert.equal(bl.rows.filter((x) => x.voided).length, 2);
+  assert.deepEqual(G.ledgerSummary(bl), G.ledgerSummary(lg));
+  // 印を外すと元に戻る
+  r = G.ledgerSetVoid(lg, "invoice", "2026-12-002", false); lg = r.ledger;
+  assert.equal(G.ledgerSummary(lg).unpaid, 2);
+  assert.ok(G.ledgerSetVoid(lg, "invoice", "2026-12-002", false).notes[0].includes("付いていません"));
+  // 壊れた日付の印は読まない
+  assert.equal(G.normalizeLedger({ rows: [{ kind: "estimate", no: "2026-12-001", total: 1, amount: 1, voided: "2026-02-30" }] }).rows[0].voided, undefined);
+  assert.equal(G.VERSION, "0.20.0");
 });
 console.log(`genba tests ok: ${n}`);
