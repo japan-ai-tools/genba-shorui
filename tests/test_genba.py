@@ -195,6 +195,15 @@ class TestLedger(unittest.TestCase):
         self.assertIn("いまの台帳の行は消さず", page)
         self.assertIn('new TextDecoder("shift_jis")', page)
 
+    def test_ledger_void_panel(self):
+        """0.20.0: 書き損じの印(台帳の行は消さない)。印の付いた請求書は入金日・領収書の選ぶ欄に出さない"""
+        page = build.build()
+        self.assertIn('id="ledger-void-sel"', page)
+        self.assertIn('id="ledger-void"', page)
+        self.assertIn("G.ledgerSetVoid(raw, kind, no, !(row && row.voided), todayText())", page)
+        self.assertIn('r.kind === "invoice" && !r.voided', page)
+        self.assertIn("台帳の行を消さずに「書き損じ」の印", page)
+
 
 if __name__ == "__main__":
     unittest.main()
