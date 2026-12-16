@@ -1041,6 +1041,50 @@ t("0.20.0 書き損じの印(行は消さない・合計と未入金と領収書
   assert.ok(G.ledgerSetVoid(lg, "invoice", "2026-12-002", false).notes[0].includes("付いていません"));
   // 壊れた日付の印は読まない
   assert.equal(G.normalizeLedger({ rows: [{ kind: "estimate", no: "2026-12-001", total: 1, amount: 1, voided: "2026-02-30" }] }).rows[0].voided, undefined);
-  assert.equal(G.VERSION, "0.20.0");
+});
+t("0.21.0 書き損じにした番号の下書きを作り直すと、新しい番号で作る(打ち直さない)", () => {
+  const dates = { estimate: "2026-12-01", invoice: "2026-12-01", receipt: "2026-12-05" };
+  let a = G.assignDocNos(null, "ym", dates);
+  assert.deepEqual(a.numbers, { estimate: "2026-12-001", invoice: "2026-12-001", receipt: "2026-12-001" });
+  let lg = G.ledgerAdd(null, [
+    { kind: "estimate", no: "2026-12-001", date: "2026-12-01", buyer: "山田", site: "山田様邸", total: 55000, amount: 55000 },
+    { kind: "invoice", no: "2026-12-001", date: "2026-12-01", buyer: "山田", site: "山田様邸", total: 55000, amount: 55000, due: "2026-12-31" },
+    { kind: "receipt", no: "2026-12-001", date: "2026-12-05", buyer: "山田", site: "山田様邸", total: 55000, amount: 55000, for_no: "2026-12-001" },
+  ], "2026-12-16 15:50").ledger;
+  // 印が無ければ、台帳を渡しても番号は変わらない(前の版と同じ)
+  let b = G.assignDocNos(a.state, "ym", dates, lg);
+  assert.deepEqual(b.numbers, a.numbers); assert.deepEqual(b.renumbered, []); assert.deepEqual(b.notes, []);
+  // 請求書 001 を書き損じに → 同じ下書きで作り直すと、請求書だけ 002(見積書・領収書は同じ番号のまま)
+  lg = G.ledgerSetVoid(lg, "invoice", "2026-12-001", true, "2026-12-16").ledger;
+  b = G.assignDocNos(a.state, "ym", dates, lg);
+  assert.deepEqual(b.numbers, { estimate: "2026-12-001", invoice: "2026-12-002", receipt: "2026-12-001" });
+  assert.deepEqual(b.renumbered.map((x) => [x.kind, x.old, x.no]), [["invoice", "2026-12-001", "2026-12-002"]]);
+  assert.ok(b.notes.some((x) => x.includes("2026-12-001") && x.includes("新しい番号 2026-12-002") && x.includes("書き損じのまま")), b.notes.join("|"));
+  // 台帳を渡さなければ前の版と同じ(番号は変えない)
+  assert.equal(G.assignDocNos(a.state, "ym", dates).numbers.invoice, "2026-12-001");
+  // 新しい番号で台帳に残すと、001 は書き損じのまま・002 は印なしで金額に入る。領収書のもとの請求書は 002 に
+  const out = G.fromMemo({ site: "山田様邸", date: "2026-12-01", memo: "クロス張替え 10㎡ @5000" }, ISSUER, { buyer: "山田" });
+  const rows = G.ledgerRowsFrom(out, b.numbers);
+  lg = G.ledgerAdd(lg, rows, "2026-12-16 15:55").ledger;
+  const L = G.normalizeLedger(lg);
+  assert.equal(L.rows.find((x) => x.kind === "invoice" && x.no === "2026-12-001").voided, "2026-12-16");
+  assert.equal(L.rows.find((x) => x.kind === "invoice" && x.no === "2026-12-002").voided, undefined);
+  const s = G.ledgerSummary(lg);
+  assert.deepEqual([s.invoice, s.voided, s.invoiced], [1, 1, out.invoice.grand_total]);
+  if (out.receipt) assert.equal(L.rows.find((x) => x.kind === "receipt" && x.no === "2026-12-001").for_no, "2026-12-002");
+  // もう一度作り直しても 002 のまま(何度も番号を進めない)
+  const c = G.assignDocNos(b.state, "ym", dates, lg);
+  assert.deepEqual(c.numbers, b.numbers); assert.deepEqual(c.renumbered, []);
+  // 見積書だけ書き損じなら見積書だけ新しい番号。別の種類の同じ番号には効かない
+  const lg2 = G.ledgerSetVoid(lg, "estimate", "2026-12-001", true, "2026-12-16").ledger;
+  const e = G.assignDocNos(c.state, "ym", dates, lg2);
+  assert.deepEqual(e.numbers, { estimate: "2026-12-002", invoice: "2026-12-002", receipt: "2026-12-001" });
+  // 番号を付けない設定・その書類の日付が無い時は何もしない
+  assert.deepEqual(G.assignDocNos(c.state, "", dates, lg2).renumbered, []);
+  const f = G.assignDocNos(c.state, "ym", { estimate: "2026-12-01", invoice: "2026-12-01", receipt: "" }, G.ledgerSetVoid(lg2, "receipt", "2026-12-001", true, "2026-12-16").ledger);
+  assert.equal(f.numbers.receipt, "2026-12-001"); assert.ok(!f.renumbered.some((x) => x.kind === "receipt"));
+  // 壊れた台帳を渡しても止まらない
+  assert.deepEqual(G.assignDocNos(c.state, "ym", dates, "{壊れた").numbers, c.numbers);
+  assert.equal(G.VERSION, "0.21.0");
 });
 console.log(`genba tests ok: ${n}`);
