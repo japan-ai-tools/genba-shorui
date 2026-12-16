@@ -113,7 +113,7 @@ body.p-paper #paper-print{display:block;position:relative;overflow:hidden;color:
 <p class="small">入金日を付けた請求書から、金額・お客様・現場名を打ち直さずに領収書を作ります(書類の下に出ます)。番号を付ける設定なら領収書番号を付けて台帳に残し、同じ請求書から作り直しても同じ番号のままです。収入印紙は目安だけで、貼るかは使う人が決めます。</p></div>
 <div id="ledger-void-box"><label>書き損じにする書類 <select id="ledger-void-sel"><option value="">(書類がありません)</option></select></label>
 <p style="margin:4px 0"><button class="sub" id="ledger-void" type="button">選んだ書類に書き損じの印を付ける・外す</button></p></div>
-<p class="small">金額やお客様を間違えた書類は、台帳の行を消さずに「書き損じ」の印を付けます(請求書の控えは残しておく決まりがあるため)。印の付いた書類は 合計・入金日の無い請求書・領収書まだ・入金のお願い から外れ、CSV の右端の「書き損じ」の列に残ります。番号は使ったままで、次の番号は戻しません。入金日の付いた請求書には付けません。</p>
+<p class="small">金額やお客様を間違えた書類は、台帳の行を消さずに「書き損じ」の印を付けます(請求書の控えは残しておく決まりがあるため)。印の付いた書類は 合計・入金日の無い請求書・領収書まだ・入金のお願い から外れ、CSV の右端の「書き損じ」の列に残ります。番号は使ったままで、次の番号は戻しません。入金日の付いた請求書には付けません。いまの下書きの書類を書き損じにした時は、下書きを直して「3つの書類を作る」を押すだけで、新しい番号で作り直せます(打ち直しは要りません)。</p>
 <p class="small">通帳で入金を確かめたら、その請求書に入金日を付けてください。付けていない請求書のうち、お支払期限を過ぎたものを上に出します(入金したかは、このアプリは判断しません)。日付を空にして押すと入金日を外せます。</p>
 <div class="row3"><label>いつから <input id="ledger-from" type="date"></label><label>いつまで <input id="ledger-to" type="date"></label><label>&nbsp;<button class="sub" id="ledger-csv" type="button">台帳を CSV で書き出す</button></label></div>
 <p style="margin:4px 0"><label class="filebtn">台帳の CSV を読み戻す<input id="ledger-import" class="vh" type="file" accept=".csv,text/csv"></label> <button class="sub" id="ledger-clear" type="button">台帳を空にする</button></p>
@@ -320,7 +320,7 @@ body.p-paper #paper-print{display:block;position:relative;overflow:hidden;color:
   }
   function applyDocNos(out) {
     var rc = out.receipt, d = out.invoice.invoice.date;
-    var res = G.assignDocNos(docNoState(), settings.doc_no, {estimate: out.estimate.date || d, invoice: d, receipt: rc ? rc.date : ""});
+    var res = G.assignDocNos(docNoState(), settings.doc_no, {estimate: out.estimate.date || d, invoice: d, receipt: rc ? rc.date : ""}, readStore(LKEY));   // 0.21.0 書き損じの番号は使わず新しい番号で
     writeStore(NKEY, JSON.stringify(res.state));
     out.doc_nos = res.numbers; out.doc_no_notes = res.notes;
     // 0.14.0 番号を付けた書類を台帳に残す(同じ番号は上書き)
@@ -372,7 +372,9 @@ body.p-paper #paper-print{display:block;position:relative;overflow:hidden;color:
       var r = G.ledgerSetVoid(raw, kind, no, !(row && row.voided), todayText());
       if (!writeStore(LKEY, JSON.stringify(r.ledger))) { $("ledger-msg").textContent = "この端末では書類の台帳を保存できませんでした。"; return; }
       showLedger(); $("ledger-void-sel").value = v;
-      $("ledger-msg").textContent = no + (r.row.voided ? " に書き損じの印を付けました。" : " の書き損じの印を外しました。") + (r.notes.length ? " " + r.notes.join(" ") : "");
+      // 0.21.0 いまの下書きの番号を書き損じにした時は、直して作り直すと新しい番号になると知らせる(打ち直さない)
+      var draft = r.row.voided && docNoState().current[kind] === no ? " いまの下書きの番号です。下書きを直して「3つの書類を作る」を押すと、同じ中身のまま新しい番号で作り直します(打ち直しは要りません)。" : "";
+      $("ledger-msg").textContent = no + (r.row.voided ? " に書き損じの印を付けました。" : " の書き損じの印を外しました。") + (r.notes.length ? " " + r.notes.join(" ") : "") + draft;
     } catch (e) { $("ledger-msg").textContent = e.message; }
   });
   $("ledger-paid-set").addEventListener("click", function () {
