@@ -204,6 +204,15 @@ class TestLedger(unittest.TestCase):
         self.assertIn('r.kind === "invoice" && !r.voided', page)
         self.assertIn("台帳の行を消さずに「書き損じ」の印", page)
 
+    def test_void_renumber(self):
+        """0.21.0: 書き損じにした番号の下書きを作り直すと、新しい番号で作る(台帳を assignDocNos に渡す)"""
+        page = build.build()
+        self.assertIn('receipt: rc ? rc.date : ""}, readStore(LKEY));', page)
+        self.assertIn("function assignDocNos(state, mode, dates, ledger)", page)
+        self.assertIn("同じ中身のまま新しい番号で作り直します", page)
+        self.assertIn("新しい番号で作り直せます(打ち直しは要りません)", page)
+        self.assertIn('genba-shorui-0.21.0', (ROOT / "sw.js").read_text(encoding="utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()
