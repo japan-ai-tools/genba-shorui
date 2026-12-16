@@ -2,7 +2,7 @@
    通信しない・標準の部品だけ。請求書の検査は jp-invoice-check と同じ決まり(JPInvoice)を使う。MIT・nexus-tools */
 (function (root) {
   "use strict";
-  var VERSION = "0.20.0";
+  var VERSION = "0.21.0";
   var MAX_ITEMS = 300;              // 1つの書類の品目の上限(大きすぎる入力で固まらないため)
   var MAX_YEN = 100000000000;       // 1行の金額の上限 1,000億円(打ち間違いを止める)
   var J = root.JPInvoice || (typeof require === "function" ? require("./jpinvoice_core.js") : null);
@@ -555,11 +555,20 @@
     return st;
   }
   // 下書きの書類に番号を付ける(付いていれば変えない)。dates = {estimate: "2026-12-10", invoice: ..., receipt: ...}
-  function assignDocNos(state, mode, dates) {
-    var st = normalizeDocNoState(state), notes = [];
+  // 0.21.0 ledger を渡すと、いまの下書きの番号に台帳で書き損じの印が付いている時は、その番号を使わず新しい番号で作り直す(下書きは打ち直さない)
+  function assignDocNos(state, mode, dates, ledger) {
+    var st = normalizeDocNoState(state), notes = [], renumbered = [];
     mode = isDocNoMode(mode) ? String(mode) : "";
     if (st.mode !== mode) { st.mode = mode; st.current = {}; }        // 付け方を変えたら、いまの下書きの番号は付け直す
-    if (!mode) return {state: st, numbers: {}, notes: notes};
+    if (!mode) return {state: st, numbers: {}, notes: notes, renumbered: renumbered};
+    if (ledger != null) {
+      var voided = {};
+      normalizeLedger(ledger).rows.forEach(function (r) { if (r.voided) voided[r.kind + " " + r.no] = r.voided; });
+      DOCNO_KINDS.forEach(function (k) {
+        var cur = st.current[k];
+        if (cur && voided[k + " " + cur] && dates && dates[k]) { renumbered.push({kind: k, old: cur, voided: voided[k + " " + cur]}); delete st.current[k]; }
+      });
+    }
     DOCNO_KINDS.forEach(function (k) {
       if (st.current[k] || !dates || !dates[k]) return;
       var per = docNoPeriod(mode, dates[k]);
@@ -569,9 +578,13 @@
       st.counters[key] = next;
       st.current[k] = formatDocNo(mode, dates[k], next);
     });
+    renumbered.forEach(function (o) {
+      o.no = st.current[o.kind] || "";
+      notes.push(KIND_TITLE[o.kind] + "の番号 " + o.old + " は書き損じの印(" + o.voided + ")が付いているので、" + (o.no ? "新しい番号 " + o.no + " で作り直しました" : "番号を付けずに作りました") + "(" + o.old + " の行は書き損じのまま台帳に残ります)。");
+    });
     var numbers = {};
     DOCNO_KINDS.forEach(function (k) { if (st.current[k]) numbers[k] = st.current[k]; });
-    return {state: st, numbers: numbers, notes: notes};
+    return {state: st, numbers: numbers, notes: notes, renumbered: renumbered};
   }
   // 次の現場へ(「入力を消す」): いまの下書きの番号を外す。使った番号の数(counters)は残す
   function resetDocNos(state) { var st = normalizeDocNoState(state); st.current = {}; return st; }
