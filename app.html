@@ -113,7 +113,7 @@ body.p-paper #paper-print{display:block;position:relative;overflow:hidden;color:
 <p class="small">入金日を付けた請求書から、金額・お客様・現場名を打ち直さずに領収書を作ります(書類の下に出ます)。番号を付ける設定なら領収書番号を付けて台帳に残し、同じ請求書から作り直しても同じ番号のままです。収入印紙は目安だけで、貼るかは使う人が決めます。</p></div>
 <div id="ledger-void-box"><label>書き損じにする書類 <select id="ledger-void-sel"><option value="">(書類がありません)</option></select></label>
 <p style="margin:4px 0"><button class="sub" id="ledger-void" type="button">選んだ書類に書き損じの印を付ける・外す</button></p></div>
-<p class="small">金額やお客様を間違えた書類は、台帳の行を消さずに「書き損じ」の印を付けます(請求書の控えは残しておく決まりがあるため)。印の付いた書類は 合計・入金日の無い請求書・領収書まだ・入金のお願い から外れ、CSV の右端の「書き損じ」の列に残ります。番号は使ったままで、次の番号は戻しません。入金日の付いた請求書には付けません。いまの下書きの書類を書き損じにした時は、下書きを直して「3つの書類を作る」を押すだけで、新しい番号で作り直せます(打ち直しは要りません)。</p>
+<p class="small">金額やお客様を間違えた書類は、台帳の行を消さずに「書き損じ」の印を付けます(請求書の控えは残しておく決まりがあるため)。印の付いた書類は 合計・入金日の無い請求書・領収書まだ・入金のお願い から外れ、CSV の右端の「書き損じ」の列に残ります。番号は使ったままで、次の番号は戻しません。入金日の付いた請求書には付けません。いまの下書きの書類を書き損じにした時は、下書きを直して「3つの書類を作る」を押すだけで、新しい番号で作り直せます(打ち直しは要りません)。作り直した書類は、選ぶ欄と CSV の「作り直す前の番号」「作り直した番号」の列で、書き損じの番号と対になって残ります(欠番の説明に使えます)。</p>
 <p class="small">通帳で入金を確かめたら、その請求書に入金日を付けてください。付けていない請求書のうち、お支払期限を過ぎたものを上に出します(入金したかは、このアプリは判断しません)。日付を空にして押すと入金日を外せます。</p>
 <div class="row3"><label>いつから <input id="ledger-from" type="date"></label><label>いつまで <input id="ledger-to" type="date"></label><label>&nbsp;<button class="sub" id="ledger-csv" type="button">台帳を CSV で書き出す</button></label></div>
 <p style="margin:4px 0"><label class="filebtn">台帳の CSV を読み戻す<input id="ledger-import" class="vh" type="file" accept=".csv,text/csv"></label> <button class="sub" id="ledger-clear" type="button">台帳を空にする</button></p>
@@ -324,7 +324,7 @@ body.p-paper #paper-print{display:block;position:relative;overflow:hidden;color:
     writeStore(NKEY, JSON.stringify(res.state));
     out.doc_nos = res.numbers; out.doc_no_notes = res.notes;
     // 0.14.0 番号を付けた書類を台帳に残す(同じ番号は上書き)
-    var rows = G.ledgerRowsFrom(out, res.numbers);
+    var rows = G.ledgerRowsFrom(out, res.numbers, G.redoMap(res.renumbered));   // 0.23.0 作り直した書類の行に、作り直す前の番号を残す
     if (rows.length) {
       var lg = G.ledgerAdd(readStore(LKEY), rows, nowText());
       if (!writeStore(LKEY, JSON.stringify(lg.ledger))) lg.notes.push("この端末では書類の台帳を保存できませんでした。");
@@ -337,7 +337,7 @@ body.p-paper #paper-print{display:block;position:relative;overflow:hidden;color:
   function yen(v) { return v.toLocaleString("ja-JP") + "円"; }
   function showLedger() {
     var raw = readStore(LKEY), s = G.ledgerSummary(raw);
-    $("ledger-sum").textContent = s.count ? "書類の台帳: " + s.count + " 件(見積書 " + s.estimate + "・請求書 " + s.invoice + "・領収書 " + s.receipt + ")/請求書の金額の合計 " + yen(s.invoiced) + "/入金日の無い請求書 " + s.unpaid + " 件 " + yen(s.unpaid_total) + (s.no_receipt ? "/領収書まだ " + s.no_receipt + " 件" : "") + (s.voided ? "/書き損じ " + s.voided + " 件(金額に入れていません)" : "") : "書類の台帳: まだありません(書類番号を付けて書類を作ると、1行ずつ残ります)";
+    $("ledger-sum").textContent = s.count ? "書類の台帳: " + s.count + " 件(見積書 " + s.estimate + "・請求書 " + s.invoice + "・領収書 " + s.receipt + ")/請求書の金額の合計 " + yen(s.invoiced) + "/入金日の無い請求書 " + s.unpaid + " 件 " + yen(s.unpaid_total) + (s.no_receipt ? "/領収書まだ " + s.no_receipt + " 件" : "") + (s.voided ? "/書き損じ " + s.voided + " 件(金額に入れていません)" : "") + (s.redone ? "/作り直し " + s.redone + " 件" : "") : "書類の台帳: まだありません(書類番号を付けて書類を作ると、1行ずつ残ります)";
     // 0.15.0 期限を過ぎた未入金(使う人が入金日を付けていない請求書)を上に出す
     var d = G.ledgerDues(raw, todayText()), h = "";
     var line = function (o, tail) { return "<li>" + esc(o.no) + " " + esc(o.buyer || "(お客様なし)") + (o.site ? "・" + esc(o.site) : "") + " " + esc(yen(o.amount)) + tail + "</li>"; };
@@ -357,8 +357,14 @@ body.p-paper #paper-print{display:block;position:relative;overflow:hidden;color:
     if (keep && invs.some(function (r) { return r.no === keep; })) sel.value = keep;
     // 0.20.0 書き損じの印を付ける・外す書類(新しい日付から)
     var vs = $("ledger-void-sel"), vkeep = vs.value, vo = "", KN = {estimate: "見積書", invoice: "請求書", receipt: "領収書"};
+    // 0.23.0 書き損じの番号と作り直した番号の対を、選ぶ欄に出す(「→ 002 で作り直し」「001 の作り直し」)
+    var redone = {};
+    lg.rows.forEach(function (r) { if (r.redo_of && !r.voided) (redone[r.kind + " " + r.redo_of] = redone[r.kind + " " + r.redo_of] || []).push(r.no); });
     lg.rows.slice().sort(function (a, b) { return (a.date < b.date ? 1 : a.date > b.date ? -1 : 0) || (a.no < b.no ? 1 : -1); }).forEach(function (r) {
-      vo += "<option value='" + esc(r.kind + " " + r.no) + "'>" + esc(KN[r.kind] + " " + r.no + " " + (r.buyer || "") + " " + yen(r.amount) + (r.voided ? "(書き損じ " + r.voided + ")" : r.paid_on ? "(入金日 " + r.paid_on + ")" : "")) + "</option>";
+      var ra = redone[r.kind + " " + r.no], pair = (ra ? "・" + ra.join("・") + " で作り直し" : "") + (r.redo_of ? "・" + r.redo_of + " の作り直し" : "");
+      var st = r.voided ? "書き損じ " + r.voided : r.paid_on ? "入金日 " + r.paid_on : "";
+      st = (st + pair).replace(/^・/, "");
+      vo += "<option value='" + esc(r.kind + " " + r.no) + "'>" + esc(KN[r.kind] + " " + r.no + " " + (r.buyer || "") + " " + yen(r.amount) + (st ? "(" + st + ")" : "")) + "</option>";
     });
     vs.innerHTML = vo || "<option value=''>(書類がありません)</option>";
     if (vkeep && lg.rows.some(function (r) { return r.kind + " " + r.no === vkeep; })) vs.value = vkeep;
@@ -384,6 +390,8 @@ body.p-paper #paper-print{display:block;position:relative;overflow:hidden;color:
       var r = G.ledgerSetPaid(readStore(LKEY), no, $("ledger-paid").value, todayText());
       if (!writeStore(LKEY, JSON.stringify(r.ledger))) { $("ledger-msg").textContent = "この端末では書類の台帳を保存できませんでした。"; return; }
       showLedger(); $("ledger-inv").value = no;
+      // 0.22.0 入金日を外した請求書から作った領収書が残っている時は、書き損じにする書類の欄でその領収書を選んでおく(印は付けない)
+      if (!r.row.paid_on && r.receipts && r.receipts.length) $("ledger-void-sel").value = "receipt " + r.receipts[0].no;
       $("ledger-msg").textContent = (r.row.paid_on ? "請求書 " + no + " に入金日 " + r.row.paid_on + " を付けました。" : "請求書 " + no + " の入金日を外しました。") + (r.notes.length ? " " + r.notes.join(" ") : "");
     } catch (e) { $("ledger-msg").textContent = e.message; }
   });
