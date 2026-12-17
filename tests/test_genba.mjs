@@ -1085,6 +1085,103 @@ t("0.21.0 書き損じにした番号の下書きを作り直すと、新しい�
   assert.equal(f.numbers.receipt, "2026-12-001"); assert.ok(!f.renumbered.some((x) => x.kind === "receipt"));
   // 壊れた台帳を渡しても止まらない
   assert.deepEqual(G.assignDocNos(c.state, "ym", dates, "{壊れた").numbers, c.numbers);
-  assert.equal(G.VERSION, "0.21.0");
+  assert.equal(G.VERSION, "0.23.0");
+});
+t("0.22.0 入金日を外す・変える時、その請求書から作った領収書を知らせる(領収書の行は動かさない)", () => {
+  let lg = G.ledgerAdd(null, [
+    { kind: "invoice", no: "2026-12-001", date: "2026-12-01", buyer: "山田", site: "山田様邸", total: 55000, amount: 55000, due: "2026-12-31" },
+    { kind: "invoice", no: "2026-12-002", date: "2026-12-02", buyer: "佐藤", site: "佐藤様邸", total: 33000, amount: 33000, due: "2026-12-31" },
+  ], "2026-12-17 09:00").ledger;
+  lg = G.ledgerSetPaid(lg, "2026-12-001", "2026-12-10", "2026-12-17").ledger;
+  const made = G.ledgerReceipt(lg, "2026-12-001", { doc_no: "ym", doc_no_state: null, made: "2026-12-17 09:10" });
+  lg = made.ledger;
+  assert.equal(made.no, "2026-12-001");
+  // 入金日を外す → 領収書が残っていると知らせ、領収書の行はそのまま(勝手に書き損じにしない)
+  let r = G.ledgerSetPaid(lg, "2026-12-001", "", "2026-12-17");
+  assert.equal(r.row.paid_on, undefined);
+  assert.deepEqual(r.receipts.map((x) => [x.no, x.date]), [["2026-12-001", "2026-12-10"]]);
+  assert.ok(r.notes.some((x) => x.includes("領収書 2026-12-001(受け取った日 2026-12-10)") && x.includes("書き損じにしてください")), r.notes.join("|"));
+  const rc = G.normalizeLedger(r.ledger).rows.find((x) => x.kind === "receipt");
+  assert.equal(rc.voided, undefined); assert.equal(rc.for_no, "2026-12-001");
+  // 領収書を書き損じにしてから外すと、もう知らせない
+  let lg2 = G.ledgerSetVoid(lg, "receipt", "2026-12-001", true, "2026-12-17").ledger;
+  r = G.ledgerSetPaid(lg2, "2026-12-001", "", "2026-12-17");
+  assert.deepEqual(r.receipts, []); assert.ok(!r.notes.some((x) => x.includes("書き損じにしてください")));
+  // 入金日を変える → 前の入金日で作った領収書は受け取った日が前のままと知らせる。作り直すと同じ番号で新しい日
+  r = G.ledgerSetPaid(lg, "2026-12-001", "2026-12-12", "2026-12-17");
+  assert.equal(r.row.paid_on, "2026-12-12");
+  assert.ok(r.notes.some((x) => x.includes("前の入金日 2026-12-10") && x.includes("2026-12-12 に直す") && x.includes("同じ領収書番号")), r.notes.join("|"));
+  const again = G.ledgerReceipt(r.ledger, "2026-12-001", { doc_no: "ym", doc_no_state: made.doc_no_state });
+  assert.equal(again.no, "2026-12-001");
+  assert.equal(G.normalizeLedger(again.ledger).rows.find((x) => x.kind === "receipt").date, "2026-12-12");
+  // 同じ日を付け直す・領収書の無い請求書では何も足さない(前の版と同じ)
+  assert.deepEqual(G.ledgerSetPaid(lg, "2026-12-001", "2026-12-10", "2026-12-17").notes, []);
+  assert.deepEqual(G.ledgerSetPaid(lg, "2026-12-002", "2026-12-10", "2026-12-17").notes, []);
+  r = G.ledgerSetPaid(G.ledgerSetPaid(lg, "2026-12-002", "2026-12-10", "2026-12-17").ledger, "2026-12-002", "", "2026-12-17");
+  assert.deepEqual([r.notes, r.receipts], [[], []]);
+  // 3つの書類を作った時の領収書(for_no 付き・受け取った日が入金日と違う)は、日を変えても「前の入金日」の知らせは出さない
+  let lg3 = G.ledgerAdd(lg, [{ kind: "receipt", no: "2026-12-002", date: "2026-12-02", buyer: "佐藤", total: 33000, amount: 33000, for_no: "2026-12-002" }]).ledger;
+  lg3 = G.ledgerSetPaid(lg3, "2026-12-002", "2026-12-05", "2026-12-17").ledger;
+  r = G.ledgerSetPaid(lg3, "2026-12-002", "2026-12-06", "2026-12-17");
+  assert.deepEqual(r.notes, []);
+  r = G.ledgerSetPaid(lg3, "2026-12-002", "", "2026-12-17");
+  assert.ok(r.notes[0].includes("領収書 2026-12-002(受け取った日 2026-12-02)"));
+});
+t("0.23.0 書き損じの番号と作り直した番号を台帳・CSV で対にする", () => {
+  const dates = { estimate: "2026-12-01", invoice: "2026-12-01", receipt: "2026-12-05" };
+  const a = G.assignDocNos(null, "ym", dates);
+  const out = G.fromMemo({ site: "山田様邸", date: "2026-12-01", memo: "クロス張替え 10㎡ @5000" }, ISSUER, { buyer: "山田" });
+  let lg = G.ledgerAdd(null, G.ledgerRowsFrom(out, a.numbers), "2026-12-17 20:00").ledger;
+  // 対の無い台帳の CSV は前の版と同じ(右端の列は増えない)
+  const plain = G.ledgerCsv(lg).csv;
+  assert.ok(!plain.includes("作り直す前の番号") && !plain.includes("作り直した番号"));
+  assert.equal(G.ledgerSummary(lg).redone, 0);
+  // 請求書 001 を書き損じ → 作り直すと 002 の行に「作り直す前の番号 001」
+  lg = G.ledgerSetVoid(lg, "invoice", "2026-12-001", true, "2026-12-17").ledger;
+  const b = G.assignDocNos(a.state, "ym", dates, lg);
+  assert.deepEqual(G.redoMap(b.renumbered), { invoice: "2026-12-001" });
+  lg = G.ledgerAdd(lg, G.ledgerRowsFrom(out, b.numbers, G.redoMap(b.renumbered)), "2026-12-17 20:05").ledger;
+  let L = G.normalizeLedger(lg);
+  const inv2 = L.rows.find((x) => x.kind === "invoice" && x.no === "2026-12-002");
+  assert.equal(inv2.redo_of, "2026-12-001");
+  assert.equal(L.rows.find((x) => x.kind === "invoice" && x.no === "2026-12-001").redo_of, undefined);
+  // 見積書・領収書は番号が変わらないので対は付かない(領収書のもとの請求書は 002)
+  assert.equal(L.rows.find((x) => x.kind === "estimate").redo_of, undefined);
+  if (out.receipt) assert.equal(L.rows.find((x) => x.kind === "receipt").redo_of, undefined);
+  assert.equal(G.ledgerSummary(lg).redone, 1);
+  // 同じ 002 をもう一度作っても(renumbered が空でも)対は消えない
+  const c = G.assignDocNos(b.state, "ym", dates, lg);
+  assert.deepEqual(c.renumbered, []);
+  lg = G.ledgerAdd(lg, G.ledgerRowsFrom(out, c.numbers, G.redoMap(c.renumbered)), "2026-12-17 20:06").ledger;
+  assert.equal(G.normalizeLedger(lg).rows.find((x) => x.kind === "invoice" && x.no === "2026-12-002").redo_of, "2026-12-001");
+  // CSV: 右端に2列。001 の行に「作り直した番号 002」、002 の行に「作り直す前の番号 001」
+  const csv = G.ledgerCsv(lg).csv, rows = G.parseCsv(csv), head = rows[0];
+  assert.deepEqual(head.slice(-3), ["書き損じ", "作り直す前の番号", "作り直した番号"]);
+  const ib = head.indexOf("作り直す前の番号"), ia = head.indexOf("作り直した番号"), ino = head.indexOf("書類番号"), ik = head.indexOf("書類");
+  const r1 = rows.find((r) => r[ik] === "請求書" && r[ino] === "2026-12-001"), r2 = rows.find((r) => r[ik] === "請求書" && r[ino] === "2026-12-002");
+  assert.deepEqual([r1[ib], r1[ia], r2[ib], r2[ia]], ["", "2026-12-002", "2026-12-001", ""]);
+  // 期間で 002 の日だけに絞っても、対の番号は台帳の全体から引くので欠けない(ここでは同じ日なので両方)
+  assert.ok(G.ledgerCsv(lg, { from: "2026-12-01", to: "2026-12-01" }).csv.includes("2026-12-002"));
+  // 読み戻すと対も戻る。端末に同じ番号の行があって対が無い時は対だけ足す(金額は変えない)
+  const back = G.ledgerImportCsv(null, csv);
+  assert.equal(G.normalizeLedger(back.ledger).rows.find((x) => x.kind === "invoice" && x.no === "2026-12-002").redo_of, "2026-12-001");
+  const bare = G.normalizeLedger(lg); bare.rows.forEach((x) => delete x.redo_of);
+  const fill = G.ledgerImportCsv(bare, csv);
+  assert.equal(fill.added, 0);
+  assert.equal(G.normalizeLedger(fill.ledger).rows.find((x) => x.kind === "invoice" && x.no === "2026-12-002").redo_of, "2026-12-001");
+  // 書き出し→読み戻し→書き出しで同じ CSV
+  assert.equal(G.ledgerCsv(back.ledger).csv.replace(/\r\n/g, "\n"), csv.replace(/\r\n/g, "\n"));
+  // 001 の印を外す時は「002 で作り直しています・両方が金額に入る」と知らせる(外すのは止めない)
+  const off = G.ledgerSetVoid(lg, "invoice", "2026-12-001", false, "2026-12-17");
+  assert.equal(off.row.voided, undefined);
+  assert.ok(off.notes.some((x) => x.includes("2026-12-002 で作り直しています") && x.includes("両方が金額に入ります")), off.notes.join("|"));
+  // 作り直した 002 を書き損じにすると「001 を作り直した書類」と知らせ、対の数から外す
+  const v2 = G.ledgerSetVoid(lg, "invoice", "2026-12-002", true, "2026-12-17");
+  assert.ok(v2.notes.some((x) => x.includes("2026-12-001 を作り直した書類")), v2.notes.join("|"));
+  assert.equal(G.ledgerSummary(v2.ledger).redone, 0);
+  // 自分の番号・形の違う番号は対にしない。壊れた redoMap の入力でも止まらない
+  assert.equal(G.normalizeLedger({ rows: [{ kind: "invoice", no: "2026-12-003", total: 1, amount: 1, redo_of: "2026-12-003" }] }).rows[0].redo_of, undefined);
+  assert.equal(G.normalizeLedger({ rows: [{ kind: "invoice", no: "2026-12-003", total: 1, amount: 1, redo_of: "=1+1" }] }).rows[0].redo_of, undefined);
+  assert.deepEqual(G.redoMap(null), {}); assert.deepEqual(G.redoMap([{ kind: "invoice", old: "2026-12-001", no: "" }]), {});
 });
 console.log(`genba tests ok: ${n}`);
