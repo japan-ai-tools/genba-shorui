@@ -211,7 +211,24 @@ class TestLedger(unittest.TestCase):
         self.assertIn("function assignDocNos(state, mode, dates, ledger)", page)
         self.assertIn("同じ中身のまま新しい番号で作り直します", page)
         self.assertIn("新しい番号で作り直せます(打ち直しは要りません)", page)
-        self.assertIn('genba-shorui-0.21.0', (ROOT / "sw.js").read_text(encoding="utf-8"))
+        self.assertIn("function assignDocNos(state, mode, dates, ledger)", page)
+
+    def test_paid_clear_receipt_notice(self):
+        """0.22.0: 入金日を外した請求書から作った領収書が残っていると知らせ、書き損じの欄でその領収書を選んでおく"""
+        page = build.build()
+        self.assertIn('$("ledger-void-sel").value = "receipt " + r.receipts[0].no;', page)
+        self.assertIn("その領収書を書き損じにしてください", page)
+        self.assertIn("台帳から領収書を作り直してください(同じ領収書番号のままです)", page)
+
+    def test_redo_pair(self):
+        """0.23.0: 書き損じの番号と作り直した番号を台帳・選ぶ欄・CSV で対にする"""
+        page = build.build()
+        self.assertIn("G.ledgerRowsFrom(out, res.numbers, G.redoMap(res.renumbered))", page)
+        self.assertIn('LEDGER_REDO_COLS = ["作り直す前の番号", "作り直した番号"]', page)
+        self.assertIn(' で作り直し" : "")', page)
+        self.assertIn('"/作り直し " + s.redone + " 件"', page)
+        self.assertIn("の両方が金額に入ります", page)
+        self.assertIn('genba-shorui-0.23.0', (ROOT / "sw.js").read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":
