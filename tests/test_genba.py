@@ -228,7 +228,14 @@ class TestLedger(unittest.TestCase):
         self.assertIn(' で作り直し" : "")', page)
         self.assertIn('"/作り直し " + s.redone + " 件"', page)
         self.assertIn("の両方が金額に入ります", page)
-        self.assertIn('genba-shorui-0.23.0', (ROOT / "sw.js").read_text(encoding="utf-8"))
+        self.assertIn('genba-shorui-0.2', (ROOT / "sw.js").read_text(encoding="utf-8"))
+
+    def test_redo_reminder(self):
+        """0.24.0: 作り直した請求書の入金のお願いの文に、差し替えの一言を添える"""
+        page = build.build()
+        self.assertIn("(先にお送りした請求書 ", page)
+        self.assertIn("をお客様に渡していなければ、その一言を消してください", page)
+        self.assertIn('genba-shorui-0.24.0', (ROOT / "sw.js").read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":
