@@ -751,7 +751,7 @@ body.p-paper #paper-print{display:block;position:relative;overflow:hidden;color:
    通信しない・標準の部品だけ。請求書の検査は jp-invoice-check と同じ決まり(JPInvoice)を使う。MIT・nexus-tools */
 (function (root) {
   "use strict";
-  var VERSION = "0.23.0";
+  var VERSION = "0.24.0";
   var MAX_ITEMS = 300;              // 1つの書類の品目の上限(大きすぎる入力で固まらないため)
   var MAX_YEN = 100000000000;       // 1行の金額の上限 1,000億円(打ち間違いを止める)
   var J = root.JPInvoice || (typeof require === "function" ? require("./jpinvoice_core.js") : null);
@@ -1717,7 +1717,7 @@ body.p-paper #paper-print{display:block;position:relative;overflow:hidden;color:
     rows.forEach(function (r) { if (r.buyer !== buyer) throw err("お客様が違う請求書(" + rows[0].no + " " + buyer + " と " + r.no + " " + (r.buyer || "名前なし") + ")は、別々の文にしてください。"); });
     rows.sort(function (a, b) { return (a.due || "9999") < (b.due || "9999") ? -1 : (a.due || "9999") > (b.due || "9999") ? 1 : a.no < b.no ? -1 : a.no > b.no ? 1 : 0; });
     var name = ledText(me.name, 60), bank = String(me.bank == null ? "" : me.bank).normalize("NFKC").replace(/[\u0000-\u0009\u000B-\u001F\u007F]/g, " ").trim().slice(0, 300), phone = ledText(me.phone, 40);
-    var overdue = rows.filter(function (r) { return r.due && r.due < today; }), notes = [], total = 0;
+    var overdue = rows.filter(function (r) { return r.due && r.due < today; }), notes = [], total = 0, redo = [];
     rows.forEach(function (r) { total += r.amount; });
     var lead = overdue.length === rows.length ? "お支払期限を過ぎておりましたので" : overdue.length ? "お支払期限を過ぎたものがございましたので" : rows.every(function (r) { return r.due; }) ? "お支払期限が近づいてまいりましたので" : "ご請求から日が経っておりますので";
     var lines = [honorific(buyer), "", "いつもお世話になっております。" + (name ? name + "です。" : ""), "",
@@ -1725,6 +1725,12 @@ body.p-paper #paper-print{display:block;position:relative;overflow:hidden;color:
     rows.forEach(function (r) {
       lines.push("・請求書番号 " + r.no + (r.date ? "(" + dateJa(r.date) + "付)" : "") + (r.site ? " " + r.site : ""));
       lines.push("  ご請求金額 " + r.amount.toLocaleString("ja-JP") + "円" + (r.due ? "/お支払期限 " + dateJa(r.due) : ""));
+      // 0.24.0 書き損じの番号から作り直した請求書には、差し替えの一言を添える(前の番号に書き損じの印がある時だけ)
+      var orig = r.redo_of ? lg.rows.find(function (x) { return x.kind === "invoice" && x.no === r.redo_of; }) : null;
+      if (orig && orig.voided) {
+        lines.push("  (先にお送りした請求書 " + orig.no + " は書き損じのため、この請求書に差し替えております。お手数ですが " + orig.no + " は破棄をお願いいたします)");
+        redo.push({no: r.no, redo_of: orig.no});
+      }
     });
     if (rows.length > 1) lines.push("  合計 " + total.toLocaleString("ja-JP") + "円");
     lines.push("");
@@ -1734,11 +1740,12 @@ body.p-paper #paper-print{display:block;position:relative;overflow:hidden;color:
     lines.push("", "今後ともよろしくお願いいたします。");
     if (name) lines.push("", name);
     notes.push("送る前に、通帳で入金が無いことを確かめてください。このアプリは送りません(文を写して、メールなどで送ってください)。");
+    redo.forEach(function (d) { notes.push("請求書 " + d.no + " は書き損じの " + d.redo_of + " を作り直した書類なので、差し替えの一言を入れました。" + d.redo_of + " をお客様に渡していなければ、その一言を消してください。"); });
     if (!overdue.length) notes.push("どの請求書もお支払期限を過ぎていません" + (rows.some(function (r) { return !r.due; }) ? "(期限の無い請求書を含みます)" : "") + "。");
     if (!name) notes.push("自分の名前(屋号)が空です。文の最後に名前を書き足してください。");
     if (!bank) notes.push("振込先が空です(自社の設定で入れると文に入ります)。");
     var subject = (rows.length === 1 ? "請求書 " + rows[0].no : "請求書 " + rows.length + " 件") + " のお支払いのご確認" + (name ? "(" + name + ")" : "");
-    return {subject: subject, text: lines.join("\n") + "\n", buyer: buyer, nos: rows.map(function (r) { return r.no; }), total: total, overdue: overdue.length, notes: notes};
+    return {subject: subject, text: lines.join("\n") + "\n", buyer: buyer, nos: rows.map(function (r) { return r.no; }), total: total, overdue: overdue.length, redo: redo, notes: notes};
   }
   // 同じお客様の、期限を過ぎて入金日の無い請求書の番号(選んだ番号を先に)
   function overdueNosFor(ledger, no, today) {
