@@ -1085,7 +1085,7 @@ t("0.21.0 書き損じにした番号の下書きを作り直すと、新しい�
   assert.equal(f.numbers.receipt, "2026-12-001"); assert.ok(!f.renumbered.some((x) => x.kind === "receipt"));
   // 壊れた台帳を渡しても止まらない
   assert.deepEqual(G.assignDocNos(c.state, "ym", dates, "{壊れた").numbers, c.numbers);
-  assert.equal(G.VERSION, "0.23.0");
+  assert.equal(G.VERSION, "0.24.0");
 });
 t("0.22.0 入金日を外す・変える時、その請求書から作った領収書を知らせる(領収書の行は動かさない)", () => {
   let lg = G.ledgerAdd(null, [
@@ -1183,5 +1183,37 @@ t("0.23.0 書き損じの番号と作り直した番号を台帳・CSV で対に
   assert.equal(G.normalizeLedger({ rows: [{ kind: "invoice", no: "2026-12-003", total: 1, amount: 1, redo_of: "2026-12-003" }] }).rows[0].redo_of, undefined);
   assert.equal(G.normalizeLedger({ rows: [{ kind: "invoice", no: "2026-12-003", total: 1, amount: 1, redo_of: "=1+1" }] }).rows[0].redo_of, undefined);
   assert.deepEqual(G.redoMap(null), {}); assert.deepEqual(G.redoMap([{ kind: "invoice", old: "2026-12-001", no: "" }]), {});
+});
+t("0.24.0 作り直した請求書の入金のお願いに差し替えの一言", () => {
+  const me = { name: "見本 田中内装", bank: "○○銀行 ○○支店 普通 1234567 タナカ タロウ" };
+  let lg = G.ledgerAdd(null, [
+    { kind: "invoice", no: "2026-12-001", date: "2026-12-01", buyer: "山田", site: "山田様邸 浴室", total: 55000, amount: 55000, due: "2026-12-31" },
+    { kind: "invoice", no: "2026-12-002", date: "2026-12-03", buyer: "山田", site: "山田様邸 浴室", total: 53900, amount: 53900, due: "2026-12-31", redo_of: "2026-12-001" },
+    { kind: "invoice", no: "2026-12-003", date: "2026-12-05", buyer: "山田", total: 11000, amount: 11000, due: "2026-12-10" },
+  ]).ledger;
+  // 001 に書き損じの印がある時だけ、002 の文に差し替えの一言と、渡していなければ消すようにという知らせ
+  lg = G.ledgerSetVoid(lg, "invoice", "2026-12-001", true, "2026-12-03").ledger;
+  const r = G.ledgerReminder(lg, "2026-12-002", "2026-12-21", me);
+  assert.ok(r.text.includes("・請求書番号 2026-12-002(2026年12月3日付) 山田様邸 浴室\n  ご請求金額 53,900円/お支払期限 2026年12月31日\n  (先にお送りした請求書 2026-12-001 は書き損じのため、この請求書に差し替えております。お手数ですが 2026-12-001 は破棄をお願いいたします)"), r.text);
+  assert.deepEqual(r.redo, [{ no: "2026-12-002", redo_of: "2026-12-001" }]);
+  assert.ok(r.notes.some((x) => x.includes("2026-12-001 をお客様に渡していなければ、その一言を消してください")), r.notes.join("|"));
+  assert.ok(!/損害金|法的|訴|督促/.test(r.text));
+  assert.ok(!r.text.includes("ご請求金額 55,000円"));                                   // 書き損じの金額は入れない
+  // まとめた時も、作り直した請求書の下にだけ一言(003 には付かない)
+  const m = G.ledgerReminder(lg, ["2026-12-003", "2026-12-002"], "2026-12-21", me);
+  assert.equal(m.text.split("先にお送りした請求書").length - 1, 1);
+  assert.ok(m.text.indexOf("2026-12-003") < m.text.indexOf("先にお送りした請求書"));      // 古い期限の 003 が先・一言は 002 の下
+  assert.equal(m.total, 64900);
+  // 001 の印を外した(両方が生きている)時・作り直しでない請求書には一言を入れない
+  const off = G.ledgerSetVoid(lg, "invoice", "2026-12-001", false, "2026-12-04").ledger;
+  const o = G.ledgerReminder(off, "2026-12-002", "2026-12-21", me);
+  assert.ok(!o.text.includes("差し替え")); assert.deepEqual(o.redo, []);
+  const plain = G.ledgerReminder(lg, "2026-12-003", "2026-12-21", me);
+  assert.ok(!plain.text.includes("差し替え")); assert.deepEqual(plain.redo, []);
+  // 前の番号の行が台帳に無い時(読み戻しで欠けた等)も一言を入れない・止まらない
+  const lone = G.ledgerAdd(null, [{ kind: "invoice", no: "2026-12-005", date: "2026-12-05", buyer: "山田", total: 1100, amount: 1100, due: "2026-12-31", redo_of: "2026-12-004" }]).ledger;
+  assert.ok(!G.ledgerReminder(lone, "2026-12-005", "2026-12-21", me).text.includes("差し替え"));
+  // 書き損じの 001 そのものの文は作らない(前の版と同じ)
+  assert.throws(() => G.ledgerReminder(lg, "2026-12-001", "2026-12-21", me), /書き損じ/);
 });
 console.log(`genba tests ok: ${n}`);
