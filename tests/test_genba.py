@@ -238,5 +238,17 @@ class TestLedger(unittest.TestCase):
         self.assertIn('genba-shorui-0.24.0', (ROOT / "sw.js").read_text(encoding="utf-8"))
 
 
+    def test_readme_sample_top(self):
+        """README の一番上の見本: 画像が本物の PNG で README から開け、index.html には入れない(1枚のページは軽いまま)"""
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        top = readme[: readme.index("## In English")]
+        self.assertIn("見本で3つの書類を作る", top)
+        self.assertIn("](docs/sample-invoice.png)", top)
+        png = (ROOT / "docs" / "sample-invoice.png").read_bytes()
+        self.assertEqual(png[:8], b"\x89PNG\r\n\x1a\n")
+        self.assertLess(len(png), 400_000)
+        self.assertNotIn("sample-invoice.png", build.build())
+        self.assertIn('id="try-make"', build.build())
+
 if __name__ == "__main__":
     unittest.main()
