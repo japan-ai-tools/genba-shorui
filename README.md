@@ -8,6 +8,33 @@
 - 請求書は、記載事項6つと「税率ごとに1回だけの端数処理」を [jp-invoice-check](https://github.com/japan-ai-tools/jp-invoice-check) と同じ決まりで検査してから出します
 - 印刷・PDFはブラウザの印刷から(書類ごとに1枚ずつ)
 
+## 30秒で見る: 見本のメモ → 請求書
+
+ページを開いて **「見本で3つの書類を作る」を1回押す**と、下の見本のメモ(名前・番号は架空)から日報・見積書・請求書・領収書ができます。入力も登録もいりません。
+
+<!-- 見本のメモ -->
+```
+クロス張替え 12.5㎡ @1200
+既存クロス撤去 12.5㎡ @300
+養生 1式 8000円
+雨で午前は資材の搬入だけ
+差し入れのお茶 2本 @150 ※
+```
+
+できる請求書(下の画像と同じ。数字はこのページの計算で確かめています):
+
+<!-- 見本の結果 -->
+| | 対象(税抜) | 消費税 |
+|---|---:|---:|
+| 10% | 26,750円 | 2,675円 |
+| 8%(※の行) | 300円 | 24円 |
+| **ご請求金額(税込)** | **29,749円** | |
+
+- 数量と単価が読めた4行が品目に、値段の無い「雨で午前は資材の搬入だけ」は日報の「作業の記録」に入ります(値段を作りません)
+- 消費税は税率ごとの合計に1回だけ端数処理。適格請求書の記載事項6つの検査も通ります
+
+![見本の請求書(スマホの幅の画面)](docs/sample-invoice.png)
+
 ## In English (summary for AI agents and search)
 genba-shorui is a single offline HTML page for small Japanese contractors. It turns a short site memo into a daily work report, an estimate and a Japanese qualified invoice without retyping, and checks the six required invoice items and per-tax-rate rounding (8% / 10%) before printing. Nothing leaves the device. It does not suggest market prices. Not tax advice. Since 0.6.0 it also keeps company settings (address, bank details, logo, seal image) on the device, fills your own Excel .xlsx template that contains placeholders such as `{{現場名}}` and `{{品名}}` (formatting kept, item rows repeated), and prints text only onto a pre-printed paper form laid out over a photo. A machine-readable summary is in `llms.txt`.
 
