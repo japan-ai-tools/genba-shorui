@@ -1216,4 +1216,29 @@ t("0.24.0 作り直した請求書の入金のお願いに差し替えの一言"
   // 書き損じの 001 そのものの文は作らない(前の版と同じ)
   assert.throws(() => G.ledgerReminder(lg, "2026-12-001", "2026-12-21", me), /書き損じ/);
 });
+t("README の一番上の見本: ページの見本ボタンと同じメモで、表の数字がこのページの計算と同じ", () => {
+  const fs = require("node:fs"), path = require("node:path");
+  const here = path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1"));
+  const readme = fs.readFileSync(path.join(here, "..", "README.md"), "utf8");
+  const app = fs.readFileSync(path.join(here, "..", "app.html"), "utf8");
+  const m = readme.match(/<!-- 見本のメモ -->\r?\n```\r?\n([\s\S]*?)\r?\n```/);
+  assert.ok(m, "README に見本のメモの欄がない");
+  const memo = m[1].replace(/\r/g, "");
+  // ページの「見本で3つの書類を作る」が入れるメモと1文字まで同じ
+  const s = app.match(/function fillSample\(\) \{[\s\S]*?\$\("memo"\)\.value = "([^"]*)"/);
+  assert.ok(s, "app.html の fillSample が見つからない");
+  assert.equal(memo, s[1].replace(/\\n/g, "\n"));
+  assert.ok(readme.indexOf("<!-- 見本のメモ -->") < readme.indexOf("## In English"), "見本は README の上の方に置く");
+  const out = G.fromMemo({ site: "見本 山田様邸 2階", date: "2026-12-19", memo }, ISSUER, { buyer: "見本 山田 太郎 様" });
+  assert.equal(out.invoice.check.ok, true);
+  assert.equal(out.invoice.invoice.items.length, 4);
+  assert.deepEqual(out.report.notes, ["雨で午前は資材の搬入だけ"]);
+  const yen = (v) => v.toLocaleString("en-US") + "円";
+  const t10 = out.estimate.totals.find((x) => x.rate === 10), t8 = out.estimate.totals.find((x) => x.rate === 8);
+  const r = readme.slice(readme.indexOf("<!-- 見本の結果 -->"));
+  assert.ok(r.includes(`| 10% | ${yen(t10.amount)} | ${yen(t10.tax)} |`), "README の 10% の行が計算と違う");
+  assert.ok(r.includes(`| 8%(※の行) | ${yen(t8.amount)} | ${yen(t8.tax)} |`), "README の 8% の行が計算と違う");
+  assert.ok(r.includes(`| **ご請求金額(税込)** | **${yen(out.invoice.grand_total)}** | |`), "README の合計が計算と違う");
+  assert.ok(fs.existsSync(path.join(here, "..", "docs", "sample-invoice.png")), "見本の画像がない");
+});
 console.log(`genba tests ok: ${n}`);
