@@ -2,7 +2,7 @@
    通信しない・標準の部品だけ。請求書の検査は jp-invoice-check と同じ決まり(JPInvoice)を使う。MIT・nexus-tools */
 (function (root) {
   "use strict";
-  var VERSION = "0.24.0";
+  var VERSION = "0.25.0";
   var MAX_ITEMS = 300;              // 1つの書類の品目の上限(大きすぎる入力で固まらないため)
   var MAX_YEN = 100000000000;       // 1行の金額の上限 1,000億円(打ち間違いを止める)
   var J = root.JPInvoice || (typeof require === "function" ? require("./jpinvoice_core.js") : null);
@@ -301,7 +301,15 @@
       items: estimate.items.map(function (it) { return {description: it.discount ? it.description : it.description + "(" + qtyText(it.qty100) + it.unit + " × " + it.unit_price.toLocaleString("ja-JP") + "円)", amount: it.amount, rate: it.rate, reduced: it.reduced}; }),
       totals: estimate.totals.map(function (t) { return {rate: t.rate, amount: t.amount, tax: t.tax}; })
     };
+    // 0.25.0 自分の登録が終わる日(取消の届出・登録の失効。個人事業者は多くが 1月1日)。その日以後の取引の請求書には登録番号を書かない
+    var reg = registrationEnd(inv.issuer.registration_number, inv.date, opts.reg_end);
+    if (reg.ended) inv.issuer.registration_number = "";
     var check = J.checkInvoice(inv, null, "issue");
+    if (reg.ended) {   // 登録の無い人の請求書として作ったので、「登録番号がない」は直す所にしない(ほかの記載漏れはそのまま出す)
+      check.errors = check.errors.filter(function (m) { return !/^E_REGNO_/.test(m.code); });
+      check.warnings = check.warnings.filter(function (m) { return !/^W_REGNO_/.test(m.code); });
+      check.ok = check.errors.length === 0;
+    }
     var total = inv.totals.reduce(function (s, t) { return s + t.amount + t.tax; }, 0);
     // 0.10.0 受け取り済み(着手金など)を税込の合計から差し引く。合計より大きい時は差し引かずに知らせる(マイナスの請求書を作らない)
     var paid = (estimate.payments || []).slice(), paidTotal = paid.reduce(function (s, p) { return s + p.amount; }, 0), payNotes = [];
@@ -312,7 +320,28 @@
     // 0.11.0 お支払期限(自社の設定の支払いの条件から)。決まりが無い・読めない時は出さない
     var terms = parseTerms(opts.pay_terms) ? String(opts.pay_terms).trim() : "";
     return {kind: "invoice", site: estimate.site, invoice: inv, check: check, grand_total: total, paid: paid, paid_total: paidTotal, balance_due: total - paidTotal, payment_notes: payNotes,
-      pay_terms: terms, pay_terms_label: termsLabel(terms), due_date: dueDate(inv.date, terms)};
+      pay_terms: terms, pay_terms_label: termsLabel(terms), due_date: dueDate(inv.date, terms), registration: reg};
+  }
+  // 0.25.0 登録が終わる日と取引日を比べる。end が無い・暦に無い日・登録番号が無い時は何もしない(判断しない)
+  var REG_SOON_DAYS = 31;
+  function registrationEnd(regno, date, end) {
+    end = nfkc(end == null ? "" : end).trim();
+    var out = {end: "", ended: false, soon: false, removed: "", notes: []};
+    if (!end || !isRealDate(end) || !regno || !isRealDate(date)) return out;
+    out.end = end;
+    var law = "登録の無い人が、適格請求書と間違われる書類を渡すことは禁じられています(消費税法 第57条の5・罰則あり)。";
+    if (date >= end) {
+      out.ended = true; out.removed = regno;
+      out.notes.push("取引日 " + date + " は、自分の登録が終わる日(" + end + ")以後です。この請求書には登録番号 " + regno + " を書いていません(適格請求書ではない請求書になります)。" + law);
+      out.notes.push("登録の無い人が消費税の分を値段に上乗せして請求すること自体は問題ないとされています(国税庁 インボイス Q&A)。値段の決め方はお客様と相談し、迷う時は税務署か税理士に確かめてください。このアプリは税の判断をしません。");
+    } else {
+      var days = Math.round((Date.parse(end + "T00:00:00Z") - Date.parse(date + "T00:00:00Z")) / 86400000);
+      if (days <= REG_SOON_DAYS) {
+        out.soon = true;
+        out.notes.push("自分の登録は " + end + " に終わります(あと " + days + " 日)。この請求書(取引日 " + date + ")は登録のある間の取引なので登録番号を書いています。" + end + " 以後の取引の請求書から、このアプリは登録番号を書きません。");
+      }
+    }
+    return out;
   }
 
 
@@ -435,7 +464,7 @@
   var MAX_IMAGE = 1500000;                                       // 画像1つ(data URL)約1.5MB まで
   var SETTINGS_LIMITS = {name: 100, regno: 20, address: 200, phone: 40, bank: 300, footer: 500};
   function defaultSettings() {
-    return {name: "", regno: "", address: "", phone: "", bank: "", footer: "", pay_terms: "", doc_no: "", logo: "", seal: "", accent: DEFAULT_ACCENT, columns: COLUMNS.slice()};
+    return {name: "", regno: "", reg_end: "", address: "", phone: "", bank: "", footer: "", pay_terms: "", doc_no: "", logo: "", seal: "", accent: DEFAULT_ACCENT, columns: COLUMNS.slice()};
   }
   function cleanImage(v) {
     v = String(v == null ? "" : v);
@@ -449,7 +478,8 @@
     });
     s.logo = cleanImage(raw.logo); s.seal = cleanImage(raw.seal);
     if (parseTerms(raw.pay_terms)) s.pay_terms = String(raw.pay_terms).trim();   // 0.11.0 読めない決まりは「なし」
-    if (isDocNoMode(raw.doc_no)) s.doc_no = String(raw.doc_no);       // 0.13.0 読めない付け方は「付けない」
+    if (isDocNoMode(raw.doc_no)) s.doc_no = String(raw.doc_no);
+    if (raw.reg_end != null && isRealDate(nfkc(raw.reg_end).trim())) s.reg_end = nfkc(raw.reg_end).trim();   // 0.25.0 暦に無い日は「なし」       // 0.13.0 読めない付け方は「付けない」
     if (/^#[0-9a-fA-F]{6}$/.test(String(raw.accent || ""))) s.accent = String(raw.accent).toLowerCase();
     if (Array.isArray(raw.columns)) {
       var cols = [];
@@ -1098,7 +1128,7 @@
   }
 
   var api = {VERSION: VERSION, MAX_ITEMS: MAX_ITEMS, parseLine: parseLine, parseMemo: parseMemo, parseQty: parseQty, parseYen: parseYen, qtyText: qtyText,
-    lineAmount: lineAmount, PCT_BASES: PCT_BASES, CATEGORIES: CATEGORIES, FIVE_ITEMS: FIVE_ITEMS, FIVE_MODES: FIVE_MODES, breakdown: breakdown, breakdownText: breakdownText, breakdownNotices: breakdownNotices, makeReport: makeReport, makeEstimate: makeEstimate, makeInvoice: makeInvoice, makeReceipt: makeReceipt, stampDuty: stampDuty, DOCNO_MODES: DOCNO_MODES, docNoPeriod: docNoPeriod, formatDocNo: formatDocNo, normalizeDocNoState: normalizeDocNoState, assignDocNos: assignDocNos, resetDocNos: resetDocNos, setNextDocNo: setNextDocNo, LEDGER_MAX: LEDGER_MAX, LEDGER_COLS: LEDGER_COLS, normalizeLedger: normalizeLedger, ledgerRowsFrom: ledgerRowsFrom, redoMap: redoMap, LEDGER_REDO_COLS: LEDGER_REDO_COLS, ledgerAdd: ledgerAdd, ledgerCsv: ledgerCsv, ledgerSummary: ledgerSummary, ledgerReceiptStatus: ledgerReceiptStatus, ledgerSetVoid: ledgerSetVoid, parseCsv: parseCsv, ledgerCsvText: ledgerCsvText, ledgerImportCsv: ledgerImportCsv, ledgerSetPaid: ledgerSetPaid, ledgerDues: ledgerDues, ledgerReminder: ledgerReminder, overdueNosFor: overdueNosFor, ledgerReceipt: ledgerReceipt, nextDocNo: nextDocNo, REMIND_MAX: REMIND_MAX, isRealDate: isRealDate, parseTerms: parseTerms, termsLabel: termsLabel, dueDate: dueDate, TERMS: TERMS, totalsByRate: totalsByRate, fromMemo: fromMemo, fromSpeech: fromSpeech, kanjiToInt: kanjiToInt,
+    lineAmount: lineAmount, PCT_BASES: PCT_BASES, CATEGORIES: CATEGORIES, FIVE_ITEMS: FIVE_ITEMS, FIVE_MODES: FIVE_MODES, breakdown: breakdown, breakdownText: breakdownText, breakdownNotices: breakdownNotices, makeReport: makeReport, makeEstimate: makeEstimate, makeInvoice: makeInvoice, registrationEnd: registrationEnd, REG_SOON_DAYS: REG_SOON_DAYS, makeReceipt: makeReceipt, stampDuty: stampDuty, DOCNO_MODES: DOCNO_MODES, docNoPeriod: docNoPeriod, formatDocNo: formatDocNo, normalizeDocNoState: normalizeDocNoState, assignDocNos: assignDocNos, resetDocNos: resetDocNos, setNextDocNo: setNextDocNo, LEDGER_MAX: LEDGER_MAX, LEDGER_COLS: LEDGER_COLS, normalizeLedger: normalizeLedger, ledgerRowsFrom: ledgerRowsFrom, redoMap: redoMap, LEDGER_REDO_COLS: LEDGER_REDO_COLS, ledgerAdd: ledgerAdd, ledgerCsv: ledgerCsv, ledgerSummary: ledgerSummary, ledgerReceiptStatus: ledgerReceiptStatus, ledgerSetVoid: ledgerSetVoid, parseCsv: parseCsv, ledgerCsvText: ledgerCsvText, ledgerImportCsv: ledgerImportCsv, ledgerSetPaid: ledgerSetPaid, ledgerDues: ledgerDues, ledgerReminder: ledgerReminder, overdueNosFor: overdueNosFor, ledgerReceipt: ledgerReceipt, nextDocNo: nextDocNo, REMIND_MAX: REMIND_MAX, isRealDate: isRealDate, parseTerms: parseTerms, termsLabel: termsLabel, dueDate: dueDate, TERMS: TERMS, totalsByRate: totalsByRate, fromMemo: fromMemo, fromSpeech: fromSpeech, kanjiToInt: kanjiToInt,
     COLUMNS: COLUMNS, COLUMNS_REQUIRED: COLUMNS_REQUIRED, defaultSettings: defaultSettings, normalizeSettings: normalizeSettings, migrateCompany: migrateCompany, exportSettings: exportSettings, importSettings: importSettings,
     KIND_TITLE: KIND_TITLE, docData: docData, dateJa: dateJa, PAPERS: PAPERS, PAPER_ITEM_KEYS: PAPER_ITEM_KEYS, PAPER_FIELD_KEYS: FIELD_KEYS_ALL(), defaultPaper: defaultPaper, normalizePaper: normalizePaper, serializePaper: serializePaper, paperTexts: paperTexts};
   if (typeof module !== "undefined" && module.exports) module.exports = api; else root.Genba = api;
