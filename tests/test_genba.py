@@ -235,7 +235,6 @@ class TestLedger(unittest.TestCase):
         page = build.build()
         self.assertIn("(先にお送りした請求書 ", page)
         self.assertIn("をお客様に渡していなければ、その一言を消してください", page)
-        self.assertIn('genba-shorui-0.24.0', (ROOT / "sw.js").read_text(encoding="utf-8"))
 
 
     def test_readme_sample_top(self):
@@ -249,6 +248,16 @@ class TestLedger(unittest.TestCase):
         self.assertLess(len(png), 400_000)
         self.assertNotIn("sample-invoice.png", build.build())
         self.assertIn('id="try-make"', build.build())
+
+    def test_registration_end(self):
+        """0.25.0: 自社の設定に「自分の登録が終わる日」。その日以後の取引の請求書には登録番号を書かない"""
+        page = build.build()
+        self.assertIn('id="set-regend" type="date"', page)
+        self.assertIn('reg_end: "set-regend"', page)
+        self.assertIn("reg_end: settings.reg_end", page)
+        self.assertIn("登録番号を書かない請求書(登録が終わった後の取引)", page)
+        self.assertIn("headNoReg", page)
+        self.assertIn('genba-shorui-0.25.0', (ROOT / "sw.js").read_text(encoding="utf-8"))
 
 if __name__ == "__main__":
     unittest.main()
