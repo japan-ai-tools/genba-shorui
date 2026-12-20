@@ -97,6 +97,7 @@ body.p-paper #paper-print{display:block;position:relative;overflow:hidden;color:
 <label>電話 <input id="set-phone" inputmode="tel" placeholder="例: 090-0000-0000"></label>
 <label>振込先(請求書に入ります) <textarea id="set-bank" style="min-height:3em" placeholder="例: ○○銀行 ○○支店 普通 1234567 タナカ タロウ"></textarea></label>
 <label title="請求書の日付から暦で数えます。土日祝の扱いは相手との約束で決めてください">お支払いの条件(請求書に「お支払期限」が入ります) <select id="set-terms"><option value="">入れない</option><option value="eom:1">月末締め翌月末払い</option><option value="eom:2">月末締め翌々月末払い</option><option value="eom:0">当月末払い</option><option value="nm:5">月末締め翌月5日払い</option><option value="nm:10">月末締め翌月10日払い</option><option value="nm:15">月末締め翌月15日払い</option><option value="nm:20">月末締め翌月20日払い</option><option value="nm:25">月末締め翌月25日払い</option><option value="days:7">請求日から7日以内</option><option value="days:10">請求日から10日以内</option><option value="days:14">請求日から14日以内</option><option value="days:30">請求日から30日以内</option><option value="days:45">請求日から45日以内</option><option value="days:60">請求日から60日以内</option></select></label>
+<label title="取消の届出をした・登録が失効する時だけ入れます。その日以後の取引の請求書には登録番号を書きません(個人事業者は多くが 1月1日)">自分の登録が終わる日(取消の届出をした人だけ・空のままでよい) <input id="set-regend" type="date"></label>
 <label title="見積書・請求書・領収書の上に「請求書番号 2026-12-001」のように入ります。同じ現場の下書きで作り直しても番号は変わらず、「入力を消す」で次の番号へ進みます">書類番号(見積書・請求書・領収書) <select id="set-docno"><option value="">付けない</option><option value="ym">年月ごとに付ける(2026-12-001)</option><option value="y">年ごとに付ける(2026-0001)</option></select></label>
 <div class="row3" id="docno-next-box"><label>続きから始める書類 <select id="docno-kind"><option value="invoice">請求書</option><option value="estimate">見積書</option><option value="receipt">領収書</option></select></label><label>次の番号 <input id="docno-next" type="number" min="1" max="99999" inputmode="numeric" placeholder="例: 125"></label><label>&nbsp;<button class="sub" id="docno-set" type="button">この番号から付ける</button></label></div>
 <p class="small" id="docno-msg"></p>
@@ -216,8 +217,9 @@ body.p-paper #paper-print{display:block;position:relative;overflow:hidden;color:
   }
   function regnoText() { return String($("regno").value || "").normalize("NFKC").replace(/[\s\-‐−ー―]/g, "").toUpperCase(); }
   // 書類の頭: ロゴ・屋号・住所・電話・登録番号・印影(自社の設定から)
+  var headNoReg = false;
   function docHead(kind) {
-    var name = String($("issuer").value || "").trim(), reg = regnoText(), lines = [];
+    var name = String($("issuer").value || "").trim(), reg = headNoReg ? "" : regnoText(), lines = [];   // 0.25.0 登録が終わった後の取引の書類には書かない
     lines.push("<div><b>" + esc(name || (kind === "invoice" ? "(屋号・名前なし)" : "")) + "</b></div>");
     if (settings.address) lines.push("<div>" + esc(settings.address) + "</div>");
     if (settings.phone) lines.push("<div>電話 " + esc(settings.phone) + "</div>");
@@ -253,6 +255,8 @@ body.p-paper #paper-print{display:block;position:relative;overflow:hidden;color:
   }
   function render(out) {
     var r = out.report, e = out.estimate, iv = out.invoice, inv = iv.invoice, c = iv.check, h = [], ac = " style='--accent-doc:" + settings.accent + "'";
+    var rg = iv.registration || {notes: []};
+    headNoReg = !!rg.ended;
     h.push("<div class='doc' id='d-report'" + ac + "><h2>作業日報</h2>" + docHead("report") + "<p>" + esc(r.date) + " / 現場: " + esc(r.site) + (r.weather ? " / 天気: " + esc(r.weather) : "") + "</p>");
     if (r.workers.length) h.push("<table><tr><th>作業した人</th><th>時間</th></tr>" + r.workers.map(function (w) { return "<tr><td>" + esc(w.name) + "</td><td class='n'>" + esc(G.qtyText(w.hours100)) + "時間</td></tr>"; }).join("") + "</table>");
     h.push("<p><b>作業の記録</b></p><ul>" + (r.notes.length ? r.notes.map(function (n) { return "<li>" + esc(n) + "</li>"; }).join("") : "<li>(なし)</li>") + "</ul>");
@@ -280,8 +284,9 @@ body.p-paper #paper-print{display:block;position:relative;overflow:hidden;color:
     if (settings.bank) h.push("<p>お振込先: " + esc(settings.bank) + "</p>");
     h.push(docFoot());
     if (iv.payment_notes && iv.payment_notes.length) h.push("<div class='box noprint warn'><b>受け取り済みのお金</b><ul>" + iv.payment_notes.map(function (m) { return "<li>" + esc(m) + "</li>"; }).join("") + "</ul></div>");
+    if (rg.notes.length) h.push("<div class='box noprint warn' id='reg-end-note'><b>" + (rg.ended ? "登録番号を書かない請求書(登録が終わった後の取引)" : "登録が終わる日が近づいています") + "</b><ul>" + rg.notes.map(function (m) { return "<li>" + esc(m) + "</li>"; }).join("") + "</ul></div>");
     var cls = c.ok ? (c.warnings.length ? "warn" : "ok") : "ng";
-    h.push("<div class='box noprint " + cls + "'><b>適格請求書の検査: " + (c.ok ? "記載事項はそろっています" : "直すところがあります") + "</b><ul>" +
+    h.push("<div class='box noprint " + cls + "'><b>" + (rg.ended ? "請求書の検査(登録番号のほか): " : "適格請求書の検査: ") + (c.ok ? "記載事項はそろっています" : "直すところがあります") + "</b><ul>" +
       c.errors.concat(c.warnings).map(function (m) { return "<li><code>" + esc(m.code) + "</code> " + esc(m.message_ja) + "</li>"; }).join("") + "</ul></div>");
     h.push("<p class='noprint'><button class='sub' data-print='invoice'>請求書を印刷・PDF</button> <button class='sub' data-png='invoice'>請求書を画像で保存</button></p></div>");
 
@@ -289,6 +294,7 @@ body.p-paper #paper-print{display:block;position:relative;overflow:hidden;color:
     if (out.receipt) h.push(receiptHtml(out.receipt, "receipt", docNoLine("receipt", out)));
     if (out.doc_no_notes && out.doc_no_notes.length) h.push(box("warn noprint", out.doc_no_notes.map(esc).join("<br>")));
     $("docs").innerHTML = h.join("\n");
+    headNoReg = false;
   }
   // 0.17.0 領収書の書類(下書きから・台帳の請求書から、の両方で使う)
   function receiptHtml(rc, key, noLine) {
@@ -306,7 +312,7 @@ body.p-paper #paper-print{display:block;position:relative;overflow:hidden;color:
     $("msg").innerHTML = "";
     try {
       var out = G.fromMemo({site: $("site").value, date: $("date").value, weather: $("weather").value, memo: $("memo").value, workers: workers(), photos: photos.map(function (p) { return p.name; })},
-        {name: $("issuer").value, registration_number: $("regno").value}, {buyer: $("buyer").value, rounding: $("rounding").value, five_items: $("five_items").value, pay_terms: settings.pay_terms, receipt_date: $("rc_date").value, proviso: $("proviso").value});
+        {name: $("issuer").value, registration_number: $("regno").value}, {buyer: $("buyer").value, rounding: $("rounding").value, five_items: $("five_items").value, pay_terms: settings.pay_terms, reg_end: settings.reg_end, receipt_date: $("rc_date").value, proviso: $("proviso").value});
       lastOut = out;
       applyDocNos(out);
       render(out);
@@ -593,19 +599,21 @@ body.p-paper #paper-print{display:block;position:relative;overflow:hidden;color:
     document.body.appendChild(a); a.click();
     setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 1500);
   }
-  var SF = {address: "set-address", phone: "set-phone", bank: "set-bank", pay_terms: "set-terms", doc_no: "set-docno", footer: "set-footer", accent: "set-accent"};
+  var SF = {address: "set-address", phone: "set-phone", bank: "set-bank", pay_terms: "set-terms", reg_end: "set-regend", doc_no: "set-docno", footer: "set-footer", accent: "set-accent"};
   function showSettings() {
     Object.keys(SF).forEach(function (k) { $(SF[k]).value = settings[k]; });
     [["logo", "set-logo-view"], ["seal", "set-seal-view"]].forEach(function (p) { var v = $(p[1]); v.hidden = !settings[p[0]]; if (settings[p[0]]) v.src = settings[p[0]]; else v.removeAttribute && v.removeAttribute("src"); });
     showCols();
   }
   function saveSettings(quiet) {
+    var prevRegEnd = settings.reg_end;
     Object.keys(SF).forEach(function (k) { settings[k] = $(SF[k]).value; });
     settings.name = String($("issuer").value || "").trim(); settings.regno = regnoText();
     settings = G.normalizeSettings(settings);
     var ok = writeStore(SKEY, JSON.stringify(settings));
     if (!ok && !quiet) $("set-msg").innerHTML = box("warn", "この端末では設定を保存できませんでした(画像が大きすぎるか、保存が止められています)。いま開いている間は使えます。「設定を書き出す」でファイルに残せます。");
     else if (!quiet) $("set-msg").innerHTML = "";
+    if (lastOut && prevRegEnd !== settings.reg_end) { make(); return ok; }   // 0.25.0 登録が終わる日を変えたら、作った書類を作り直す(同じ下書きなら番号は同じ)
     if (lastOut) {   // 0.11.0 お支払いの条件を変えたら、作った請求書のお支払期限も付け直す
       var iv = lastOut.invoice; iv.pay_terms = G.parseTerms(settings.pay_terms) ? settings.pay_terms : "";
       iv.pay_terms_label = G.termsLabel(iv.pay_terms); iv.due_date = G.dueDate(iv.invoice.date, iv.pay_terms);
