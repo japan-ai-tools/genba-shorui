@@ -359,7 +359,7 @@ t("0.6.0 自社の設定: 書き出しの形と読み込み", () => {
   assert.deepEqual(Object.keys(o), ["app", "type", "format", "version", "exported_at", "settings", "paper"]);
   assert.equal(o.app, "genba-shorui"); assert.equal(o.type, "settings"); assert.equal(o.format, 1); assert.equal(o.version, G.VERSION);
   assert.equal(o.exported_at, "2026-11-23T00:00:00.000Z");
-  assert.deepEqual(Object.keys(o.settings).sort(), ["accent", "address", "bank", "columns", "doc_no", "footer", "logo", "name", "pay_terms", "phone", "regno", "seal"]);
+  assert.deepEqual(Object.keys(o.settings).sort(), ["accent", "address", "bank", "columns", "doc_no", "footer", "logo", "name", "pay_terms", "phone", "reg_end", "regno", "seal"]);
   assert.equal(o.settings.accent, "#aa3300");
   assert.deepEqual(o.settings.columns, ["金額", "品名", "数量", "税率"]);                // 外せない列は足す
   assert.equal(o.paper.paper, "B5");
@@ -1085,7 +1085,7 @@ t("0.21.0 書き損じにした番号の下書きを作り直すと、新しい�
   assert.equal(f.numbers.receipt, "2026-12-001"); assert.ok(!f.renumbered.some((x) => x.kind === "receipt"));
   // 壊れた台帳を渡しても止まらない
   assert.deepEqual(G.assignDocNos(c.state, "ym", dates, "{壊れた").numbers, c.numbers);
-  assert.equal(G.VERSION, "0.24.0");
+  assert.equal(G.VERSION, "0.25.0");
 });
 t("0.22.0 入金日を外す・変える時、その請求書から作った領収書を知らせる(領収書の行は動かさない)", () => {
   let lg = G.ledgerAdd(null, [
@@ -1215,6 +1215,49 @@ t("0.24.0 作り直した請求書の入金のお願いに差し替えの一言"
   assert.ok(!G.ledgerReminder(lone, "2026-12-005", "2026-12-21", me).text.includes("差し替え"));
   // 書き損じの 001 そのものの文は作らない(前の版と同じ)
   assert.throws(() => G.ledgerReminder(lg, "2026-12-001", "2026-12-21", me), /書き損じ/);
+});
+t("0.25.0 自分の登録が終わる日以後の取引の請求書には登録番号を書かない", () => {
+  const memo = "クロス張替え 10㎡ @1000\nお茶 2本 @150 ※";
+  const make = (date, opts) => G.fromMemo({ site: "見本 山田様邸", date, memo }, ISSUER, Object.assign({ buyer: "見本 山田 太郎 様" }, opts || {}));
+  // 終わる日を入れていない時は前の版と同じ(登録番号を書く・検査を通る)
+  const plain = make("2027-01-05");
+  assert.equal(plain.invoice.invoice.issuer.registration_number, "T9000000000000");
+  assert.equal(plain.invoice.check.ok, true);
+  assert.equal(plain.invoice.registration.ended, false);
+  assert.deepEqual(plain.invoice.registration.notes, []);
+  // 2027-01-01 に終わる人の 2027-01-05 の取引: 登録番号を消し、「登録番号がない」は直す所にしない
+  const after = make("2027-01-05", { reg_end: "2027-01-01" });
+  assert.equal(after.invoice.invoice.issuer.registration_number, "");
+  assert.equal(after.invoice.registration.ended, true);
+  assert.equal(after.invoice.registration.removed, "T9000000000000");
+  assert.ok(after.invoice.registration.notes[0].includes("消費税法 第57条の5"));
+  assert.ok(after.invoice.registration.notes[0].includes("登録番号 T9000000000000 を書いていません"));
+  assert.equal(after.invoice.check.ok, true, JSON.stringify(after.invoice.check.errors));
+  assert.ok(!after.invoice.check.errors.concat(after.invoice.check.warnings).some((m) => /REGNO/.test(m.code)));
+  // 金額は変えない(値段の決め方はお客様との約束で、このアプリは判断しない)
+  assert.equal(after.invoice.grand_total, plain.invoice.grand_total);
+  // 領収書・差し込みの値にも登録番号が入らない
+  assert.equal(after.receipt.issuer.registration_number, "");
+  assert.equal(G.docData(after, {}, "invoice").fields["登録番号"], "");
+  // 当日も「以後」に入る
+  assert.equal(make("2027-01-01", { reg_end: "2027-01-01" }).invoice.registration.ended, true);
+  // 前の日の取引は登録番号を書き、31日以内なら知らせる
+  const before = make("2026-12-28", { reg_end: "2027-01-01" });
+  assert.equal(before.invoice.invoice.issuer.registration_number, "T9000000000000");
+  assert.equal(before.invoice.registration.soon, true);
+  assert.ok(before.invoice.registration.notes[0].includes("あと 4 日"));
+  assert.equal(make("2026-11-16", { reg_end: "2027-01-01" }).invoice.registration.notes.length, 0);   // まだ先なら何も出さない
+  // 暦に無い日・形の違う日は「なし」と同じ(作った日付で判断しない)
+  assert.equal(make("2027-01-05", { reg_end: "2027-02-30" }).invoice.invoice.issuer.registration_number, "T9000000000000");
+  assert.equal(make("2027-01-05", { reg_end: "あした" }).invoice.registration.ended, false);
+  // 登録番号の無い人(免税事業者)には何もしない
+  const none = G.fromMemo({ site: "s", date: "2027-01-05", memo }, { name: "見本", registration_number: "" }, { reg_end: "2027-01-01" });
+  assert.equal(none.invoice.registration.ended, false);
+  // 設定に残る・暦に無い日は残さない
+  assert.equal(G.normalizeSettings({ reg_end: "2027-01-01" }).reg_end, "2027-01-01");
+  assert.equal(G.normalizeSettings({ reg_end: "2027-13-01" }).reg_end, "");
+  assert.equal(G.normalizeSettings({}).reg_end, "");
+  assert.equal(JSON.parse(G.exportSettings({ reg_end: "2027-01-01" }, null, new Date(0))).settings.reg_end, "2027-01-01");
 });
 t("README の一番上の見本: ページの見本ボタンと同じメモで、表の数字がこのページの計算と同じ", () => {
   const fs = require("node:fs"), path = require("node:path");
