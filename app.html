@@ -417,12 +417,15 @@ body.p-paper #paper-print{display:block;position:relative;overflow:hidden;color:
     var no = $("ledger-inv").value, dst = $("ledger-docs");
     if (!no) { $("ledger-msg").textContent = "領収書を作る請求書がありません(書類番号を付けて請求書を作ってください)。"; return; }
     try {
-      var r = G.ledgerReceipt(readStore(LKEY), no, {doc_no: settings.doc_no, doc_no_state: docNoState(), issuer: {name: $("issuer").value, registration_number: $("regno").value}, proviso: $("ledger-rc-proviso").value, made: nowText()});
+      var r = G.ledgerReceipt(readStore(LKEY), no, {doc_no: settings.doc_no, doc_no_state: docNoState(), issuer: {name: $("issuer").value, registration_number: $("regno").value}, reg_end: settings.reg_end, proviso: $("ledger-rc-proviso").value, made: nowText()});
       if (r.no) {
         if (r.doc_no_state) writeStore(NKEY, JSON.stringify(r.doc_no_state));
         if (!writeStore(LKEY, JSON.stringify(r.ledger))) r.notes.push("この端末では書類の台帳を保存できませんでした。");
       }
-      dst.innerHTML = receiptHtml(r.receipt, "lreceipt", r.no ? "<p class='small docno'>領収書番号 " + esc(r.no) + "</p>" : "") + (r.notes.length ? box("warn noprint", r.notes.map(esc).join("<br>")) : "");
+      headNoReg = !!(r.registration && r.registration.ended);   // 0.26.0 登録が終わった後の取引の領収書には登録番号を書かない
+      var rcHtml = receiptHtml(r.receipt, "lreceipt", r.no ? "<p class='small docno'>領収書番号 " + esc(r.no) + "</p>" : "");
+      headNoReg = false;
+      dst.innerHTML = rcHtml + (r.notes.length ? box("warn noprint", r.notes.map(esc).join("<br>")) : "");
       showLedger(); $("ledger-inv").value = no;
       $("ledger-msg").textContent = "請求書 " + no + " の領収書" + (r.no ? "(領収書番号 " + r.no + ")" : "") + "を書類の下に作りました。" + r.notes.join(" ");
       if (dst.scrollIntoView) dst.scrollIntoView({block: "start"});
