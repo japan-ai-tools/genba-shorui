@@ -257,7 +257,13 @@ class TestLedger(unittest.TestCase):
         self.assertIn("reg_end: settings.reg_end", page)
         self.assertIn("登録番号を書かない請求書(登録が終わった後の取引)", page)
         self.assertIn("headNoReg", page)
-        self.assertIn('genba-shorui-0.25.0', (ROOT / "sw.js").read_text(encoding="utf-8"))
+
+    def test_ledger_receipt_registration_end(self):
+        """0.26.0: 台帳の請求書から作る領収書にも、登録が終わる日を渡し、終わった後の取引なら頭の欄に登録番号を書かない"""
+        page = build.build()
+        self.assertIn("reg_end: settings.reg_end, proviso: $(\"ledger-rc-proviso\").value", page)
+        self.assertIn("headNoReg = !!(r.registration && r.registration.ended);", page)
+        self.assertIn('genba-shorui-0.26.0', (ROOT / "sw.js").read_text(encoding="utf-8"))
 
 if __name__ == "__main__":
     unittest.main()
