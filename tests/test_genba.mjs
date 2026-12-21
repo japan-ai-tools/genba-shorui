@@ -1085,7 +1085,7 @@ t("0.21.0 書き損じにした番号の下書きを作り直すと、新しい�
   assert.equal(f.numbers.receipt, "2026-12-001"); assert.ok(!f.renumbered.some((x) => x.kind === "receipt"));
   // 壊れた台帳を渡しても止まらない
   assert.deepEqual(G.assignDocNos(c.state, "ym", dates, "{壊れた").numbers, c.numbers);
-  assert.equal(G.VERSION, "0.25.0");
+  assert.ok(G.VERSION >= "0.20.0");
 });
 t("0.22.0 入金日を外す・変える時、その請求書から作った領収書を知らせる(領収書の行は動かさない)", () => {
   let lg = G.ledgerAdd(null, [
@@ -1258,6 +1258,45 @@ t("0.25.0 自分の登録が終わる日以後の取引の請求書には登録�
   assert.equal(G.normalizeSettings({ reg_end: "2027-13-01" }).reg_end, "");
   assert.equal(G.normalizeSettings({}).reg_end, "");
   assert.equal(JSON.parse(G.exportSettings({ reg_end: "2027-01-01" }, null, new Date(0))).settings.reg_end, "2027-01-01");
+});
+t("0.26.0 台帳の請求書から作る領収書も、登録が終わった後の取引なら登録番号を書かない", () => {
+  const issuer = { name: "見本 田中内装", registration_number: "T1234567890123" };
+  let lg = G.ledgerAdd(null, [
+    { kind: "invoice", no: "2027-01-001", date: "2027-01-05", buyer: "山田 太郎", site: "山田様邸", total: 66000, paid: 0, amount: 66000, due: "", rates: [{ rate: 10, amount: 60000, tax: 6000 }] },
+    { kind: "invoice", no: "2026-12-020", date: "2026-12-26", buyer: "鈴木 花子", site: "鈴木様邸", total: 66000, paid: 0, amount: 66000, due: "", rates: [{ rate: 10, amount: 60000, tax: 6000 }] },
+  ], "2027-01-05 10:00").ledger;
+  lg = G.ledgerSetPaid(lg, "2027-01-001", "2027-01-20", "2027-01-20").ledger;
+  lg = G.ledgerSetPaid(lg, "2026-12-020", "2027-01-10", "2027-01-20").ledger;
+  // 設定が空なら前の版と同じ(登録番号あり・税率ごとの内訳・税抜の額で印紙の目安)
+  const plain = G.ledgerReceipt(lg, "2027-01-001", { doc_no: "ym", doc_no_state: null, issuer });
+  assert.equal(plain.receipt.issuer.registration_number, "T1234567890123");
+  assert.equal(plain.registration.ended, false); assert.equal(plain.receipt.tax_shown, true); assert.equal(plain.receipt.stamp_base, 60000);
+  assert.ok(!plain.notes.some((x) => x.includes("登録が終わる日")));
+  // 取引日 2027-01-05 が終わる日 2027-01-01 以後: 登録番号を書かない・税込の額で印紙の目安・知らせる・金額は同じ
+  const after = G.ledgerReceipt(lg, "2027-01-001", { doc_no: "ym", doc_no_state: null, issuer, reg_end: "２０２７-01-01" });
+  assert.equal(after.receipt.issuer.registration_number, ""); assert.equal(after.registration.ended, true);
+  assert.equal(after.receipt.amount, 66000); assert.equal(after.receipt.date, "2027-01-20");
+  assert.equal(after.receipt.tax_shown, false); assert.equal(after.receipt.stamp_base, 66000); assert.equal(after.receipt.stamp.amount, 200);
+  assert.ok(after.notes.some((x) => x.includes("この領収書にも登録番号 T1234567890123 を書いていません") && x.includes("第57条の5")));
+  assert.ok(after.receipt.notes.some((x) => x.includes("No.7124")));
+  assert.equal(after.no, "2027-01-001");                                   // 番号の付け方は変わらない
+  assert.equal(issuer.registration_number, "T1234567890123");               // 渡した設定の値は書き換えない
+  // 取引日 2026-12-26 は登録のある間・入金日 2027-01-10 は終わる日以後: 登録番号を書いたまま、取引日で決めたと知らせる
+  const before = G.ledgerReceipt(lg, "2026-12-020", { doc_no: "ym", doc_no_state: null, issuer, reg_end: "2027-01-01" });
+  assert.equal(before.receipt.issuer.registration_number, "T1234567890123"); assert.equal(before.registration.ended, false);
+  assert.equal(before.receipt.tax_shown, true);
+  assert.ok(before.notes.some((x) => x.includes("取引日 2026-12-26 は登録のある間")));
+  // 暦に無い日・登録番号の無い人は何もしない
+  const bad = G.ledgerReceipt(lg, "2027-01-001", { doc_no: "ym", doc_no_state: null, issuer, reg_end: "2027-02-30" });
+  assert.equal(bad.receipt.issuer.registration_number, "T1234567890123"); assert.ok(!bad.notes.some((x) => x.includes("登録が終わる日")));
+  const none = G.ledgerReceipt(lg, "2027-01-001", { doc_no: "ym", doc_no_state: null, issuer: { name: "見本" }, reg_end: "2027-01-01" });
+  assert.equal(none.registration.ended, false); assert.ok(!none.notes.some((x) => x.includes("登録が終わる日")));
+  // 前の版の台帳で取引日の無い行は、入金日で決める(登録番号を書きすぎない側)
+  let old = G.ledgerAdd(null, [{ kind: "invoice", no: "2027-01-099", date: "", buyer: "C", site: "D", total: 11000, amount: 11000, due: "" }], "").ledger;
+  old = G.ledgerSetPaid(old, "2027-01-099", "2027-01-15", "2027-01-20").ledger;
+  const o = G.ledgerReceipt(old, "2027-01-099", { doc_no: "", issuer, reg_end: "2027-01-01" });
+  assert.equal(o.receipt.issuer.registration_number, ""); assert.ok(o.notes.some((x) => x.includes("取引日 2027-01-15")));
+  assert.equal(G.VERSION, "0.26.0");
 });
 t("README の一番上の見本: ページの見本ボタンと同じメモで、表の数字がこのページの計算と同じ", () => {
   const fs = require("node:fs"), path = require("node:path");
