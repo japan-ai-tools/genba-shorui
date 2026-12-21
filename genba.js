@@ -2,7 +2,7 @@
    通信しない・標準の部品だけ。請求書の検査は jp-invoice-check と同じ決まり(JPInvoice)を使う。MIT・nexus-tools */
 (function (root) {
   "use strict";
-  var VERSION = "0.25.0";
+  var VERSION = "0.26.0";
   var MAX_ITEMS = 300;              // 1つの書類の品目の上限(大きすぎる入力で固まらないため)
   var MAX_YEN = 100000000000;       // 1行の金額の上限 1,000億円(打ち間違いを止める)
   var J = root.JPInvoice || (typeof require === "function" ? require("./jpinvoice_core.js") : null);
@@ -1059,10 +1059,19 @@
     if (r.amount <= 0) throw err("請求書 " + no + " は今回のご請求金額が0円です(領収書は、受け取った時に出したものを使ってください)。");
     if (!r.buyer) throw err("請求書 " + no + " にお客様の名前がありません。");
     var issuer = {name: nfkc((opts.issuer || {}).name).trim(), registration_number: nfkc((opts.issuer || {}).registration_number).replace(/[\s\-‐−ー―]/g, "").toUpperCase()};
+    // 0.26.0 自分の登録が終わる日(自社の設定)。もとの請求書の取引日がその日以後なら、領収書にも登録番号を書かない(請求書と同じ決まり)。
+    // 入金日(領収書の日付)ではなく取引日で決める。取引日が台帳に無い前の版の行は入金日で決める(登録番号を書きすぎない側)
+    var regDate = isRealDate(r.date) ? r.date : r.paid_on, reg = registrationEnd(issuer.registration_number, regDate, opts.reg_end), regNotes = [];
+    if (reg.ended) {
+      issuer.registration_number = "";
+      regNotes.push("請求書 " + no + " の取引日 " + regDate + " は、自分の登録が終わる日(" + reg.end + ")以後です。請求書と同じく、この領収書にも登録番号 " + reg.removed + " を書いていません(登録の無い人が、適格請求書と間違われる書類を渡すことは禁じられています 消費税法 第57条の5)。");
+    } else if (reg.end && r.paid_on >= reg.end) {
+      regNotes.push("入金日 " + r.paid_on + " は自分の登録が終わる日(" + reg.end + ")以後ですが、請求書 " + no + " の取引日 " + regDate + " は登録のある間なので、領収書には登録番号を書いています。迷う時は税務署か税理士に確かめてください(このアプリは税の判断をしません)。");
+    }
     var rc = receiptOf({amount: r.amount, date: r.paid_on, buyer: r.buyer, site: r.site, issuer: issuer, proviso: opts.proviso, by_rate: r.rates || [], full: !r.paid,
       no_rates_note: "この請求書は前の版で台帳に入ったため、税率ごとの内訳を書いていません(請求書を作り直すと書けます)。"});
     rc.for_no = no;
-    var notes = [], prev = lg.rows.find(function (x) { return x.kind === "receipt" && x.for_no === no && !x.voided; }), rno = "", state = opts.doc_no_state;
+    var notes = regNotes, prev = lg.rows.find(function (x) { return x.kind === "receipt" && x.for_no === no && !x.voided; }), rno = "", state = opts.doc_no_state;
     if (prev) {
       rno = prev.no;
       notes.push("請求書 " + no + " の領収書は前に領収書番号 " + rno + " で作っています(3つの書類を作った時の領収書を含みます)。同じ番号で作り直しました(二重に渡さないでください)。");
@@ -1070,7 +1079,7 @@
       var nx = nextDocNo(state, opts.doc_no, "receipt", rc.date);
       state = nx.state; rno = nx.no; notes = notes.concat(nx.notes);
     }
-    var res = {receipt: rc, no: rno, doc_no_state: state, ledger: lg, notes: notes};
+    var res = {receipt: rc, no: rno, doc_no_state: state, ledger: lg, notes: notes, registration: reg};
     if (rno) {
       var add = ledgerAdd(lg, [{kind: "receipt", no: rno, date: rc.date, buyer: rc.buyer, site: rc.site, total: r.total, paid: r.paid, amount: rc.amount, due: "", for_no: no}], opts.made || "");
       res.ledger = add.ledger; res.notes = res.notes.concat(add.notes);
