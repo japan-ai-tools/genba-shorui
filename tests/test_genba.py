@@ -263,7 +263,15 @@ class TestLedger(unittest.TestCase):
         page = build.build()
         self.assertIn("reg_end: settings.reg_end, proviso: $(\"ledger-rc-proviso\").value", page)
         self.assertIn("headNoReg = !!(r.registration && r.registration.ended);", page)
-        self.assertIn('genba-shorui-0.26.0', (ROOT / "sw.js").read_text(encoding="utf-8"))
+        self.assertIn('genba-shorui-0.2', (ROOT / "sw.js").read_text(encoding="utf-8"))
+
+    def test_long_pay_terms(self):
+        """0.27.0: 支払いの条件が長い時の知らせを画面に出し、設定を変えた時も付け直す"""
+        page = build.build()
+        self.assertIn("id='pay-terms-note'", page)
+        self.assertIn("支払いの条件が長くなっています(確かめてください)", page)
+        self.assertIn("iv.pay_terms_notes = G.payTermsNotes(iv.pay_terms, iv.invoice.date);", page)
+        self.assertIn('genba-shorui-0.27.0', (ROOT / "sw.js").read_text(encoding="utf-8"))
 
 if __name__ == "__main__":
     unittest.main()
