@@ -284,6 +284,7 @@ body.p-paper #paper-print{display:block;position:relative;overflow:hidden;color:
     if (settings.bank) h.push("<p>お振込先: " + esc(settings.bank) + "</p>");
     h.push(docFoot());
     if (iv.payment_notes && iv.payment_notes.length) h.push("<div class='box noprint warn'><b>受け取り済みのお金</b><ul>" + iv.payment_notes.map(function (m) { return "<li>" + esc(m) + "</li>"; }).join("") + "</ul></div>");
+    if (iv.pay_terms_notes && iv.pay_terms_notes.length) h.push("<div class='box noprint warn' id='pay-terms-note'><b>支払いの条件が長くなっています(確かめてください)</b><ul>" + iv.pay_terms_notes.map(function (m) { return "<li>" + esc(m) + "</li>"; }).join("") + "</ul></div>");   // 0.27.0
     if (rg.notes.length) h.push("<div class='box noprint warn' id='reg-end-note'><b>" + (rg.ended ? "登録番号を書かない請求書(登録が終わった後の取引)" : "登録が終わる日が近づいています") + "</b><ul>" + rg.notes.map(function (m) { return "<li>" + esc(m) + "</li>"; }).join("") + "</ul></div>");
     var cls = c.ok ? (c.warnings.length ? "warn" : "ok") : "ng";
     h.push("<div class='box noprint " + cls + "'><b>" + (rg.ended ? "請求書の検査(登録番号のほか): " : "適格請求書の検査: ") + (c.ok ? "記載事項はそろっています" : "直すところがあります") + "</b><ul>" +
@@ -619,7 +620,7 @@ body.p-paper #paper-print{display:block;position:relative;overflow:hidden;color:
     if (lastOut && prevRegEnd !== settings.reg_end) { make(); return ok; }   // 0.25.0 登録が終わる日を変えたら、作った書類を作り直す(同じ下書きなら番号は同じ)
     if (lastOut) {   // 0.11.0 お支払いの条件を変えたら、作った請求書のお支払期限も付け直す
       var iv = lastOut.invoice; iv.pay_terms = G.parseTerms(settings.pay_terms) ? settings.pay_terms : "";
-      iv.pay_terms_label = G.termsLabel(iv.pay_terms); iv.due_date = G.dueDate(iv.invoice.date, iv.pay_terms);
+      iv.pay_terms_label = G.termsLabel(iv.pay_terms); iv.due_date = G.dueDate(iv.invoice.date, iv.pay_terms); iv.pay_terms_notes = G.payTermsNotes(iv.pay_terms, iv.invoice.date);   // 0.27.0
       applyDocNos(lastOut);   // 0.13.0 書類番号の付け方を変えた時も付け直す(同じ付け方なら番号は変わらない)・0.14.0 台帳は新しい期限で残す
       render(lastOut);
     }
