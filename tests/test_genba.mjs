@@ -1296,7 +1296,32 @@ t("0.26.0 台帳の請求書から作る領収書も、登録が終わった後�
   old = G.ledgerSetPaid(old, "2027-01-099", "2027-01-15", "2027-01-20").ledger;
   const o = G.ledgerReceipt(old, "2027-01-099", { doc_no: "", issuer, reg_end: "2027-01-01" });
   assert.equal(o.receipt.issuer.registration_number, ""); assert.ok(o.notes.some((x) => x.includes("取引日 2027-01-15")));
-  assert.equal(G.VERSION, "0.26.0");
+  assert.equal(G.VERSION, "0.27.0");
+});
+t("0.27.0 支払いの条件が長い時(翌々月末・請求日から61日以上)だけ確かめるよう知らせ、中身は変えない", () => {
+  // 知らせる: 月末締め翌々月末払い
+  const a = G.payTermsNotes("eom:2", "2027-01-05");
+  assert.equal(a.length, 3);
+  assert.ok(a[0].includes("月末締め翌々月末払い") && a[0].includes("2027-03-31") && a[0].includes(" 85 日後"));
+  assert.ok(a[1].includes("60日以内") && a[1].includes("2か月以内") && a[1].includes("第4条"));
+  assert.ok(a[2].includes("判断しません"));
+  // 知らせない: 月末締め翌月末(大の月で61日でも、毎月の締めは2か月以内の運用)・翌月払い・60日まで・なし・読めない
+  assert.equal(G.dueDate("2026-12-01", "eom:1"), "2027-01-31");
+  ["eom:0", "eom:1", "nm:25", "days:30", "days:60", "", "eom:3", "days:121", null].forEach((r) => assert.deepEqual(G.payTermsNotes(r, "2026-12-01"), [], String(r)));
+  // 読み込んだ設定の 61日以上(画面の選択肢には無い)も知らせる
+  const d = G.payTermsNotes("days:90", "2026-12-01");
+  assert.ok(d.length === 3 && d[0].includes("請求日から90日以内") && d[0].includes(" 90 日後"));
+  // 暦に無い日は知らせない(期限も出ない)
+  assert.deepEqual(G.payTermsNotes("eom:2", "2026-02-30"), []);
+  // 請求書に入る。金額・期限・検査は前と同じ
+  const est = G.fromMemo({ site: "見本 現場", date: "2027-01-05", memo: "クロス張替え 10㎡ @1200" }, ISSUER, { buyer: "見本 様" });
+  const base = G.makeInvoice(est.estimate, ISSUER, { buyer: "見本 様", pay_terms: "eom:1" });
+  const long = G.makeInvoice(est.estimate, ISSUER, { buyer: "見本 様", pay_terms: "eom:2" });
+  assert.deepEqual(base.pay_terms_notes, []);
+  assert.equal(long.pay_terms_notes.length, 3);
+  assert.equal(long.due_date, "2027-03-31"); assert.equal(long.grand_total, base.grand_total); assert.equal(long.check.ok, base.check.ok);
+  assert.deepEqual(G.makeInvoice(est.estimate, ISSUER, { buyer: "見本 様" }).pay_terms_notes, []);
+  assert.equal(G.LONG_TERMS_DAYS, 60);
 });
 t("README の一番上の見本: ページの見本ボタンと同じメモで、表の数字がこのページの計算と同じ", () => {
   const fs = require("node:fs"), path = require("node:path");
