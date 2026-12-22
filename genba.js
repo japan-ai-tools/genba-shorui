@@ -2,7 +2,7 @@
    通信しない・標準の部品だけ。請求書の検査は jp-invoice-check と同じ決まり(JPInvoice)を使う。MIT・nexus-tools */
 (function (root) {
   "use strict";
-  var VERSION = "0.26.0";
+  var VERSION = "0.27.0";
   var MAX_ITEMS = 300;              // 1つの書類の品目の上限(大きすぎる入力で固まらないため)
   var MAX_YEN = 100000000000;       // 1行の金額の上限 1,000億円(打ち間違いを止める)
   var J = root.JPInvoice || (typeof require === "function" ? require("./jpinvoice_core.js") : null);
@@ -288,6 +288,20 @@
     if (t.kind === "nm") return ymd(y, mo + 1, t.n);
     return ymd(y, mo, d + t.n);
   }
+  // 0.27.0 支払いの条件が長い時の知らせ(法の判断はしない)。フリーランス・事業者間取引適正化等法 第4条は、従業員を使う発注者に、
+  // 従業員のいない受託者への報酬を「給付を受け取った日から60日以内」に払う期日を決めさせる。毎月の締めは「2か月以内」として運用される
+  // (月末締め翌月末払いは可)。なので知らせるのは「月末締め翌々月末」と「請求日から61日以上」だけ。請求書の中身・期限は変えない
+  var LONG_TERMS_DAYS = 60;
+  function payTermsNotes(rule, date) {
+    var t = parseTerms(rule), due = dueDate(date, rule);
+    if (!t || !due) return [];
+    var long = (t.kind === "eom" && t.n >= 2) || (t.kind === "days" && t.n > LONG_TERMS_DAYS);
+    if (!long) return [];
+    var days = Math.round((Date.parse(due + "T00:00:00Z") - Date.parse(String(date) + "T00:00:00Z")) / 86400000);
+    return ["支払いの条件「" + termsLabel(rule) + "」では、お支払期限(" + due + ")が請求書の日付から " + days + " 日後です。",
+      "従業員を使う発注者から、従業員のいない一人親方などへの仕事の発注では、発注者が、仕事の成果を受け取った日から60日以内(毎月の締めなら2か月以内)に払う期日を決める決まりがあります(フリーランス・事業者間取引適正化等法 第4条)。成果を渡した日は請求書の日付より前のことが多いので、実際はもっと長くなります。",
+      "相手と自分がこの決まりに当たるか・この条件でよいかは、このページでは判断しません。請求書はこの条件のまま作っています。迷う時は、相手と条件を確かめるか、「フリーランス・トラブル110番」などの相談窓口へ。"];
+  }
   var TERMS = ["", "eom:0", "eom:1", "eom:2", "nm:5", "nm:10", "nm:15", "nm:20", "nm:25", "days:7", "days:10", "days:14", "days:30", "days:45", "days:60"];
 
   function makeInvoice(estimate, issuer, opts) {
@@ -320,7 +334,7 @@
     // 0.11.0 お支払期限(自社の設定の支払いの条件から)。決まりが無い・読めない時は出さない
     var terms = parseTerms(opts.pay_terms) ? String(opts.pay_terms).trim() : "";
     return {kind: "invoice", site: estimate.site, invoice: inv, check: check, grand_total: total, paid: paid, paid_total: paidTotal, balance_due: total - paidTotal, payment_notes: payNotes,
-      pay_terms: terms, pay_terms_label: termsLabel(terms), due_date: dueDate(inv.date, terms), registration: reg};
+      pay_terms: terms, pay_terms_label: termsLabel(terms), due_date: dueDate(inv.date, terms), pay_terms_notes: payTermsNotes(terms, inv.date), registration: reg};
   }
   // 0.25.0 登録が終わる日と取引日を比べる。end が無い・暦に無い日・登録番号が無い時は何もしない(判断しない)
   var REG_SOON_DAYS = 31;
@@ -1137,7 +1151,7 @@
   }
 
   var api = {VERSION: VERSION, MAX_ITEMS: MAX_ITEMS, parseLine: parseLine, parseMemo: parseMemo, parseQty: parseQty, parseYen: parseYen, qtyText: qtyText,
-    lineAmount: lineAmount, PCT_BASES: PCT_BASES, CATEGORIES: CATEGORIES, FIVE_ITEMS: FIVE_ITEMS, FIVE_MODES: FIVE_MODES, breakdown: breakdown, breakdownText: breakdownText, breakdownNotices: breakdownNotices, makeReport: makeReport, makeEstimate: makeEstimate, makeInvoice: makeInvoice, registrationEnd: registrationEnd, REG_SOON_DAYS: REG_SOON_DAYS, makeReceipt: makeReceipt, stampDuty: stampDuty, DOCNO_MODES: DOCNO_MODES, docNoPeriod: docNoPeriod, formatDocNo: formatDocNo, normalizeDocNoState: normalizeDocNoState, assignDocNos: assignDocNos, resetDocNos: resetDocNos, setNextDocNo: setNextDocNo, LEDGER_MAX: LEDGER_MAX, LEDGER_COLS: LEDGER_COLS, normalizeLedger: normalizeLedger, ledgerRowsFrom: ledgerRowsFrom, redoMap: redoMap, LEDGER_REDO_COLS: LEDGER_REDO_COLS, ledgerAdd: ledgerAdd, ledgerCsv: ledgerCsv, ledgerSummary: ledgerSummary, ledgerReceiptStatus: ledgerReceiptStatus, ledgerSetVoid: ledgerSetVoid, parseCsv: parseCsv, ledgerCsvText: ledgerCsvText, ledgerImportCsv: ledgerImportCsv, ledgerSetPaid: ledgerSetPaid, ledgerDues: ledgerDues, ledgerReminder: ledgerReminder, overdueNosFor: overdueNosFor, ledgerReceipt: ledgerReceipt, nextDocNo: nextDocNo, REMIND_MAX: REMIND_MAX, isRealDate: isRealDate, parseTerms: parseTerms, termsLabel: termsLabel, dueDate: dueDate, TERMS: TERMS, totalsByRate: totalsByRate, fromMemo: fromMemo, fromSpeech: fromSpeech, kanjiToInt: kanjiToInt,
+    lineAmount: lineAmount, PCT_BASES: PCT_BASES, CATEGORIES: CATEGORIES, FIVE_ITEMS: FIVE_ITEMS, FIVE_MODES: FIVE_MODES, breakdown: breakdown, breakdownText: breakdownText, breakdownNotices: breakdownNotices, makeReport: makeReport, makeEstimate: makeEstimate, makeInvoice: makeInvoice, registrationEnd: registrationEnd, REG_SOON_DAYS: REG_SOON_DAYS, makeReceipt: makeReceipt, stampDuty: stampDuty, DOCNO_MODES: DOCNO_MODES, docNoPeriod: docNoPeriod, formatDocNo: formatDocNo, normalizeDocNoState: normalizeDocNoState, assignDocNos: assignDocNos, resetDocNos: resetDocNos, setNextDocNo: setNextDocNo, LEDGER_MAX: LEDGER_MAX, LEDGER_COLS: LEDGER_COLS, normalizeLedger: normalizeLedger, ledgerRowsFrom: ledgerRowsFrom, redoMap: redoMap, LEDGER_REDO_COLS: LEDGER_REDO_COLS, ledgerAdd: ledgerAdd, ledgerCsv: ledgerCsv, ledgerSummary: ledgerSummary, ledgerReceiptStatus: ledgerReceiptStatus, ledgerSetVoid: ledgerSetVoid, parseCsv: parseCsv, ledgerCsvText: ledgerCsvText, ledgerImportCsv: ledgerImportCsv, ledgerSetPaid: ledgerSetPaid, ledgerDues: ledgerDues, ledgerReminder: ledgerReminder, overdueNosFor: overdueNosFor, ledgerReceipt: ledgerReceipt, nextDocNo: nextDocNo, REMIND_MAX: REMIND_MAX, isRealDate: isRealDate, parseTerms: parseTerms, termsLabel: termsLabel, dueDate: dueDate, payTermsNotes: payTermsNotes, LONG_TERMS_DAYS: LONG_TERMS_DAYS, TERMS: TERMS, totalsByRate: totalsByRate, fromMemo: fromMemo, fromSpeech: fromSpeech, kanjiToInt: kanjiToInt,
     COLUMNS: COLUMNS, COLUMNS_REQUIRED: COLUMNS_REQUIRED, defaultSettings: defaultSettings, normalizeSettings: normalizeSettings, migrateCompany: migrateCompany, exportSettings: exportSettings, importSettings: importSettings,
     KIND_TITLE: KIND_TITLE, docData: docData, dateJa: dateJa, PAPERS: PAPERS, PAPER_ITEM_KEYS: PAPER_ITEM_KEYS, PAPER_FIELD_KEYS: FIELD_KEYS_ALL(), defaultPaper: defaultPaper, normalizePaper: normalizePaper, serializePaper: serializePaper, paperTexts: paperTexts};
   if (typeof module !== "undefined" && module.exports) module.exports = api; else root.Genba = api;
